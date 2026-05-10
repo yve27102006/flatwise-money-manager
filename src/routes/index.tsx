@@ -126,16 +126,17 @@ function reducer(s: State, a: Action): State {
       let collected = 0;
       let newLate = 0;
 
-      const tenants = s.tenants.map((t) => {
+      const tenants: Tenant[] = s.tenants.map((t) => {
         if (t.status === "vacant" || t.status === "evicting") return t;
         const willPay = Math.random() < t.reliability * (0.6 + s.reputation / 250);
         if (willPay) {
           collected += t.rent;
-          return { ...t, status: "paid" as FlatStatus, monthsLate: 0, happiness: Math.min(100, t.happiness + 1) };
+          return { ...t, status: "paid", monthsLate: 0, happiness: Math.min(100, t.happiness + 1) };
         } else {
           newLate++;
           const monthsLate = t.monthsLate + 1;
-          return { ...t, status: monthsLate >= 2 ? "late" : "due", monthsLate, happiness: Math.max(0, t.happiness - 2) };
+          const status: FlatStatus = monthsLate >= 2 ? "late" : "due";
+          return { ...t, status, monthsLate, happiness: Math.max(0, t.happiness - 2) };
         }
       });
 
