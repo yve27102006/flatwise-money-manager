@@ -200,13 +200,12 @@ function reducer(s: State, a: Action): State {
       };
     }
     case "REMIND": {
-      const tenants = s.tenants.map((t) =>
-        t.id === a.id && (t.status === "due" || t.status === "late")
-          ? Math.random() < 0.55
-            ? { ...t, status: "paid" as FlatStatus, monthsLate: 0 }
-            : { ...t, happiness: Math.max(0, t.happiness - 5) }
-          : t
-      );
+      const tenants: Tenant[] = s.tenants.map((t) => {
+        if (t.id !== a.id || (t.status !== "due" && t.status !== "late")) return t;
+        return Math.random() < 0.55
+          ? { ...t, status: "paid", monthsLate: 0 }
+          : { ...t, happiness: Math.max(0, t.happiness - 5) };
+      });
       const target = tenants.find((t) => t.id === a.id);
       const paid = target?.status === "paid";
       const cash = paid && target ? s.cash + target.rent : s.cash;
