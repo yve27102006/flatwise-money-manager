@@ -124,4 +124,10 @@
     50% { box-shadow: 0 0 0 12px oklch(from var(--gold) l c h / 0); }
   }
   .pulse-glow { animation: pulse-glow 2s infinite; }
+  @keyframes petal-fall {
+    0% { transform: translateY(-10vh) translateX(0) rotate(0deg); opacity: 0; }
+    10% { opacity: 0.9; }
+    100% { transform: translateY(110vh) translateX(40px) rotate(360deg); opacity: 0; }
+  }
+  .animate-petal { animation: petal-fall linear infinite; will-change: transform; }
 }
