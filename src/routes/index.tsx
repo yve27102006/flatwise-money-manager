@@ -10,6 +10,8 @@ type FlatStatus = "paid" | "due" | "late" | "vacant" | "evicting";
 type Tenant = {
   id: number;
   name: string;
+  avatar: string; // emoji portrait
+  archetype: string;
   floor: number;
   unit: string;
   rent: number;
@@ -30,70 +32,154 @@ type Upgrade = {
   effect: string;
 };
 
+type Dialog = { speaker: string; avatar: string; text: string; tone?: "good" | "bad" | "info" | "gold" } | null;
+
 type State = {
   cash: number;
-  bank: number; // savings, earns small interest
-  loan: number; // owed, accrues interest
-  reputation: number; // 0-100
+  bank: number;
+  loan: number;
+  reputation: number;
   month: number;
   tenants: Tenant[];
   upgrades: Upgrade[];
   baseExpense: { cleaning: number; water: number; electricity: number; maintenance: number };
   log: LogEntry[];
   gameOver: boolean;
+  victory: boolean;
   insurance: boolean;
+  hydrated: boolean;
+  dialog: Dialog;
+  chapter: number;
 };
 
 // ---------- Helpers ----------
-const NAMES = ["Aisha","Liam","Priya","Marcus","Yuki","Diego","Fatima","Noah","Chen","Olu","Sofia","Hugo","Mira","Kai","Zara","Jonas","Nadia","Theo","Ines","Ravi"];
+const NAMES = ["Yuki","Hiro","Sakura","Akira","Rei","Kenji","Mika","Daichi","Hana","Sora","Kaito","Aoi","Ren","Yui","Haru","Ichika","Riku","Mei","Tsubasa","Nao"];
+const ARCHETYPES = ["Shy Artist","Ramen Chef","Salaryman","Idol Trainee","Gamer","Coffee Owner","Med Student","Game Dev","Florist","Cat Café Owner"];
+const AVATARS = ["🦊","🐱","🐰","🐼","🦝","🐧","🐺","🦄","🐸","🐯","🦁","🐹","🐨","🐻","🦉"];
+
 const rand = (a: number, b: number) => Math.random() * (b - a) + a;
 const ri = (a: number, b: number) => Math.floor(rand(a, b + 1));
 const fmt = (n: number) => `$${Math.round(n).toLocaleString()}`;
+const pick = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
 
 let UID = 1;
-const newTenant = (floor: number, unit: string): Tenant => ({
-  id: UID++,
-  name: NAMES[ri(0, NAMES.length - 1)],
+
+// Deterministic tenant for SSR-safe initial state (no Math.random)
+const seedTenant = (id: number, floor: number, unit: string): Tenant => ({
+  id,
+  name: NAMES[id % NAMES.length],
+  avatar: AVATARS[id % AVATARS.length],
+  archetype: ARCHETYPES[id % ARCHETYPES.length],
   floor,
   unit,
-  rent: 800 + floor * 120,
+  rent: 700 + floor * 110,
   status: "paid",
   monthsLate: 0,
-  happiness: ri(60, 90),
-  reliability: rand(0.7, 0.97),
+  happiness: 70,
+  reliability: 0.78,
 });
 
 const initialTenants = (): Tenant[] => {
   const t: Tenant[] = [];
-  for (let f = 1; f <= 4; f++) for (const u of ["A", "B"]) t.push(newTenant(f, u));
+  let id = 1;
+  for (let f = 1; f <= 4; f++) for (const u of ["A", "B"]) t.push(seedTenant(id++, f, u));
+  UID = id;
   return t;
 };
 
+// Random tenant for client-side use only
+const newTenant = (floor: number, unit: string): Tenant => {
+  const id = UID++;
+  return {
+    id,
+    name: pick(NAMES),
+    avatar: pick(AVATARS),
+    archetype: pick(ARCHETYPES),
+    floor,
+    unit,
+    rent: 700 + floor * 110,
+    status: "paid",
+    monthsLate: 0,
+    happiness: ri(50, 85),
+    reliability: rand(0.55, 0.88),
+  };
+};
+
 const INITIAL_UPGRADES: Upgrade[] = [
-  { id: "solar", name: "Solar Panels", desc: "Cuts electricity bill 50%", cost: 4500, owned: false, effect: "elec-50" },
-  { id: "filter", name: "Water Recycler", desc: "Cuts water bill 40%", cost: 3000, owned: false, effect: "water-40" },
-  { id: "gym", name: "Rooftop Gym", desc: "+10 happiness all tenants", cost: 5500, owned: false, effect: "happy+10" },
-  { id: "smart", name: "Smart Locks", desc: "+8 reliability boost", cost: 2800, owned: false, effect: "rel+" },
-  { id: "lobby", name: "Marble Lobby", desc: "+15% rent on next signing", cost: 7000, owned: false, effect: "rent+" },
-  { id: "expand", name: "Add 5th Floor (2 units)", desc: "Two new premium flats", cost: 12000, owned: false, effect: "expand" },
+  { id: "solar", name: "☀️ Solar Panels", desc: "Cuts electricity bill 50%", cost: 5500, owned: false, effect: "elec-50" },
+  { id: "filter", name: "💧 Water Recycler", desc: "Cuts water bill 40%", cost: 3800, owned: false, effect: "water-40" },
+  { id: "garden", name: "🌸 Sakura Courtyard", desc: "+15 happiness all tenants", cost: 6500, owned: false, effect: "happy+15" },
+  { id: "smart", name: "🔐 Smart Locks", desc: "+8% reliability boost", cost: 3200, owned: false, effect: "rel+" },
+  { id: "lobby", name: "🏯 Marble Lobby", desc: "+15% rent on next signing", cost: 8500, owned: false, effect: "rent+" },
+  { id: "expand", name: "🏗️ Add 5th Floor (2 units)", desc: "Two new premium flats", cost: 16000, owned: false, effect: "expand" },
 ];
 
 const init: State = {
-  cash: 5000,
+  cash: 2800,
   bank: 0,
   loan: 0,
-  reputation: 70,
+  reputation: 60,
   month: 1,
   tenants: initialTenants(),
   upgrades: INITIAL_UPGRADES,
-  baseExpense: { cleaning: 400, water: 600, electricity: 900, maintenance: 350 },
-  log: [{ id: UID++, month: 0, text: "You inherited a 4-floor walk-up. Make it pay.", tone: "info" }],
+  baseExpense: { cleaning: 500, water: 750, electricity: 1100, maintenance: 500 },
+  log: [{ id: UID++, month: 0, text: "Sakura Heights — your late grandfather's tower. The deed is in your name now.", tone: "info" }],
   gameOver: false,
+  victory: false,
   insurance: false,
+  hydrated: false,
+  dialog: null,
+  chapter: 0,
 };
+
+// ---------- Story / Dialog ----------
+const NARRATOR = { speaker: "Narrator", avatar: "📖" };
+const YUKI = { speaker: "Yuki (Caretaker)", avatar: "🦊" };
+
+const INTRO_DIALOG: NonNullable<Dialog>[] = [
+  { ...NARRATOR, text: "Spring, Tokyo. The cherry blossoms are falling on Sakura Heights — a 4-floor walk-up bleeding money since your grandfather passed.", tone: "info" },
+  { ...YUKI, text: "Welcome home, manager-san. I'm Yuki, the caretaker. I... I won't lie to you. We have $2,800 in cash and bills due at month's end.", tone: "info" },
+  { ...YUKI, text: "Tenants are unreliable. The bank circles like crows. If we go bankrupt, the tower is lost. But — survive 24 months and you'll prove yourself.", tone: "gold" },
+  { ...NARRATOR, text: "💴 Goal: Reach month 24 with a positive net worth. 💀 Ruin: Cash below -$3,000 with loan over $6,000.", tone: "gold" },
+];
+
+const CHAPTERS: { month: number; lines: NonNullable<Dialog>[] }[] = [
+  { month: 3, lines: [
+    { ...YUKI, text: "Chapter 1: The First Storm. Three months in. The neighborhood is starting to notice us, manager-san.", tone: "info" },
+  ]},
+  { month: 6, lines: [
+    { ...YUKI, text: "Chapter 2: Half a Year. We survived the spring. But summer brings broken AC units and tempers...", tone: "info" },
+  ]},
+  { month: 12, lines: [
+    { ...YUKI, text: "Chapter 3: One Year. You did it — a full year! Grandfather would be proud. But the real test is yet to come.", tone: "gold" },
+  ]},
+  { month: 18, lines: [
+    { ...YUKI, text: "Chapter 4: The Long Winter. Heating bills double. Watch the cash, manager-san.", tone: "bad" },
+  ]},
+  { month: 24, lines: [
+    { ...YUKI, text: "🌸 Final Chapter. You did it. Sakura Heights is YOURS — truly yours. Thank you, manager-san.", tone: "gold" },
+  ]},
+];
+
+const REMIND_LINES_GOOD = [
+  "ごめんなさい! Here's the rent, manager-san!",
+  "Ah— sorry! I lost track of the date.",
+  "You're too kind. Take it, please.",
+];
+const REMIND_LINES_BAD = [
+  "Tch. I'll pay when I pay.",
+  "I'm BUSY. Stop knocking!",
+  "...maybe next week. Maybe.",
+];
+const EVICT_LINES = [
+  "You'll regret this! I'll tell EVERYONE!",
+  "...I have nowhere else to go...",
+  "Fine. Take your tower. It's cursed anyway.",
+];
 
 // ---------- Reducer ----------
 type Action =
+  | { type: "HYDRATE" }
   | { type: "ADVANCE" }
   | { type: "REMIND"; id: number }
   | { type: "EVICT"; id: number }
@@ -104,10 +190,12 @@ type Action =
   | { type: "BORROW"; amount: number }
   | { type: "REPAY"; amount: number }
   | { type: "INSURE" }
+  | { type: "DIALOG"; dialog: Dialog }
+  | { type: "CLOSE_DIALOG" }
   | { type: "RESET" };
 
 const log = (s: State, text: string, tone: LogEntry["tone"] = "info"): LogEntry[] =>
-  [{ id: UID++, month: s.month, text, tone }, ...s.log].slice(0, 40);
+  [{ id: UID++, month: s.month, text, tone }, ...s.log].slice(0, 60);
 
 function expenses(s: State) {
   let { cleaning, water, electricity, maintenance } = s.baseExpense;
@@ -119,6 +207,19 @@ function expenses(s: State) {
 function reducer(s: State, a: Action): State {
   if (s.gameOver && a.type !== "RESET") return s;
   switch (a.type) {
+    case "HYDRATE": {
+      if (s.hydrated) return s;
+      // Randomize tenants on the client only — keeps SSR/CSR markup matching.
+      const tenants = s.tenants.map((t) => ({
+        ...t,
+        name: pick(NAMES),
+        avatar: pick(AVATARS),
+        archetype: pick(ARCHETYPES),
+        happiness: ri(50, 85),
+        reliability: rand(0.55, 0.85),
+      }));
+      return { ...s, tenants, hydrated: true, dialog: INTRO_DIALOG[0], chapter: 0 };
+    }
     case "ADVANCE": {
       let cash = s.cash;
       let rep = s.reputation;
@@ -128,7 +229,8 @@ function reducer(s: State, a: Action): State {
 
       const tenants: Tenant[] = s.tenants.map((t) => {
         if (t.status === "vacant" || t.status === "evicting") return t;
-        const willPay = Math.random() < t.reliability * (0.6 + s.reputation / 250);
+        // Harder: smaller reputation bonus, baseline reliability dragged down
+        const willPay = Math.random() < (t.reliability * (0.55 + s.reputation / 320));
         if (willPay) {
           collected += t.rent;
           return { ...t, status: "paid", monthsLate: 0, happiness: Math.min(100, t.happiness + 1) };
@@ -136,7 +238,7 @@ function reducer(s: State, a: Action): State {
           newLate++;
           const monthsLate = t.monthsLate + 1;
           const status: FlatStatus = monthsLate >= 2 ? "late" : "due";
-          return { ...t, status, monthsLate, happiness: Math.max(0, t.happiness - 2) };
+          return { ...t, status, monthsLate, happiness: Math.max(0, t.happiness - 3) };
         }
       });
 
@@ -144,12 +246,19 @@ function reducer(s: State, a: Action): State {
       const exp = expenses(s);
       cash -= exp.total;
 
-      // Random event
+      // Seasonal surcharge — heating/cooling
+      const seasonMonth = ((s.month - 1) % 12) + 1;
+      let seasonCost = 0;
+      if (seasonMonth === 1 || seasonMonth === 2 || seasonMonth === 12) seasonCost = ri(400, 800); // winter heating
+      else if (seasonMonth === 7 || seasonMonth === 8) seasonCost = ri(300, 650); // summer AC
+      if (seasonCost) cash -= seasonCost;
+
+      // Random event — harsher
       let eventText: string | null = null;
       let eventTone: LogEntry["tone"] = "info";
       const roll = Math.random();
-      if (roll < 0.12) {
-        const cost = ri(600, 1800);
+      if (roll < 0.22) {
+        const cost = ri(900, 2400);
         if (s.insurance) {
           eventText = `🚿 Burst pipe! Insurance covered ${fmt(cost)}.`;
           eventTone = "good";
@@ -158,95 +267,132 @@ function reducer(s: State, a: Action): State {
           eventText = `🚿 Burst pipe! Emergency repair cost ${fmt(cost)}.`;
           eventTone = "bad";
         }
-      } else if (roll < 0.18) {
-        const bonus = ri(400, 1100);
+      } else if (roll < 0.30) {
+        const bonus = ri(300, 900);
         cash += bonus;
         eventText = `📈 Property values rising! Bonus appraisal: ${fmt(bonus)}.`;
         eventTone = "gold";
-      } else if (roll < 0.24) {
-        rep = Math.max(0, rep - 5);
-        eventText = `📰 Local complaint about noise. Reputation -5.`;
+      } else if (roll < 0.40) {
+        rep = Math.max(0, rep - 7);
+        eventText = `📰 Noise complaint filed with the ward office. Reputation -7.`;
         eventTone = "bad";
-      } else if (roll < 0.30) {
+      } else if (roll < 0.46) {
         rep = Math.min(100, rep + 4);
-        eventText = `🌟 Great review online. Reputation +4.`;
+        eventText = `🌟 Glowing online review. Reputation +4.`;
         eventTone = "good";
+      } else if (roll < 0.54) {
+        const cost = ri(600, 1500);
+        if (s.insurance) {
+          eventText = `⚡ Elevator broke! Insurance covered ${fmt(cost)}.`;
+          eventTone = "good";
+        } else {
+          cash -= cost;
+          eventText = `⚡ Elevator broke! Repair cost ${fmt(cost)}.`;
+          eventTone = "bad";
+        }
+      } else if (roll < 0.60) {
+        // Tax / inspection
+        const cost = ri(500, 1100);
+        cash -= cost;
+        eventText = `🏛️ City inspection fee: ${fmt(cost)}.`;
+        eventTone = "bad";
       }
 
-      // Bank interest & loan interest
-      const bankInterest = s.bank * 0.005;
-      const loanInterest = s.loan * 0.025;
+      const bankInterest = s.bank * 0.003; // savings nerfed
+      const loanInterest = s.loan * 0.04;  // loans punishing
       cash -= loanInterest;
 
-      // Reputation decays slightly with late tenants
-      rep = Math.max(0, Math.min(100, rep - newLate * 0.5));
+      rep = Math.max(0, Math.min(100, rep - newLate * 0.8));
 
-      entries = log({ ...s, log: entries }, `Month ${s.month}: collected ${fmt(collected)}, expenses ${fmt(exp.total)}.`, "info");
-      if (loanInterest > 0) entries = log({ ...s, log: entries }, `Loan interest charged: ${fmt(loanInterest)}.`, "bad");
-      if (bankInterest > 0) entries = log({ ...s, log: entries }, `Savings interest earned: ${fmt(bankInterest)}.`, "good");
+      entries = log({ ...s, log: entries }, `Month ${s.month}: collected ${fmt(collected)}, expenses ${fmt(exp.total + seasonCost)}.`, "info");
+      if (seasonCost) entries = log({ ...s, log: entries }, `🌡️ Seasonal surcharge: ${fmt(seasonCost)}.`, "bad");
+      if (loanInterest > 0) entries = log({ ...s, log: entries }, `Loan interest: ${fmt(loanInterest)} (4%/mo).`, "bad");
+      if (bankInterest > 0) entries = log({ ...s, log: entries }, `Savings interest: ${fmt(bankInterest)}.`, "good");
       if (eventText) entries = log({ ...s, log: entries }, eventText, eventTone);
 
-      const gameOver = cash < -3000 && s.loan > 8000;
-      if (gameOver) entries = log({ ...s, log: entries }, `💀 Bankrupt. The bank seized the building.`, "bad");
+      const newMonth = s.month + 1;
+      const gameOver = cash < -3000 && s.loan > 6000;
+      const victory = !gameOver && newMonth > 24;
+      if (gameOver) entries = log({ ...s, log: entries }, `💀 The bank seized Sakura Heights. Game over.`, "bad");
+      if (victory) entries = log({ ...s, log: entries }, `🌸 You proved yourself. The tower is yours.`, "gold");
+
+      // Chapter dialog trigger
+      let dialog: Dialog = s.dialog;
+      let chapter = s.chapter;
+      const chap = CHAPTERS.find((c) => c.month === newMonth);
+      if (chap && !dialog) {
+        dialog = chap.lines[0];
+        chapter = newMonth;
+      }
 
       return {
         ...s,
         cash,
         bank: s.bank + bankInterest,
         reputation: rep,
-        month: s.month + 1,
+        month: newMonth,
         tenants,
         log: entries,
         gameOver,
+        victory,
+        dialog,
+        chapter,
       };
     }
     case "REMIND": {
+      const target = s.tenants.find((t) => t.id === a.id);
+      if (!target || (target.status !== "due" && target.status !== "late")) return s;
+      const success = Math.random() < 0.45; // harder
       const tenants: Tenant[] = s.tenants.map((t) => {
-        if (t.id !== a.id || (t.status !== "due" && t.status !== "late")) return t;
-        return Math.random() < 0.55
-          ? { ...t, status: "paid", monthsLate: 0 }
-          : { ...t, happiness: Math.max(0, t.happiness - 5) };
+        if (t.id !== a.id) return t;
+        return success
+          ? { ...t, status: "paid" as FlatStatus, monthsLate: 0 }
+          : { ...t, happiness: Math.max(0, t.happiness - 7) };
       });
-      const target = tenants.find((t) => t.id === a.id);
-      const paid = target?.status === "paid";
-      const cash = paid && target ? s.cash + target.rent : s.cash;
+      const cash = success ? s.cash + target.rent : s.cash;
+      const line = success ? pick(REMIND_LINES_GOOD) : pick(REMIND_LINES_BAD);
       return {
         ...s,
         cash,
         tenants,
-        log: log(s, paid ? `📞 Reminded ${target?.name} — they paid!` : `📞 Reminder ignored. Tenant grumpy.`, paid ? "good" : "bad"),
+        dialog: { speaker: target.name, avatar: target.avatar, text: line, tone: success ? "good" : "bad" },
+        log: log(s, success ? `📞 ${target.name} paid after a reminder.` : `📞 ${target.name} ignored the reminder.`, success ? "good" : "bad"),
       };
     }
     case "EVICT": {
       const t = s.tenants.find((x) => x.id === a.id);
       if (!t) return s;
-      const cost = 800;
+      const cost = 1200; // harder
       const tenants = s.tenants.map((x) => (x.id === a.id ? { ...x, status: "vacant" as FlatStatus, name: "—", monthsLate: 0 } : x));
-      // Auto re-list next month: schedule new tenant
-      setTimeout(() => {}, 0);
       return {
         ...s,
         cash: s.cash - cost,
-        reputation: Math.max(0, s.reputation - 6),
+        reputation: Math.max(0, s.reputation - 10),
         tenants,
-        log: log(s, `⚖️ Evicted ${t.name} (legal cost ${fmt(cost)}). Unit vacant.`, "bad"),
+        dialog: { speaker: t.name, avatar: t.avatar, text: pick(EVICT_LINES), tone: "bad" },
+        log: log(s, `⚖️ Evicted ${t.name} (legal cost ${fmt(cost)}). Unit vacant. Reputation -10.`, "bad"),
       };
     }
     case "REPAIR": {
-      // Re-list a vacant flat with a new tenant
       const t = s.tenants.find((x) => x.id === a.id);
       if (!t || t.status !== "vacant") return s;
       const rentBoost = s.upgrades.find((u) => u.id === "lobby")?.owned ? 1.15 : 1;
-      const newT = { ...newTenant(t.floor, t.unit), id: t.id, rent: Math.round((800 + t.floor * 120) * rentBoost) };
+      const fresh = newTenant(t.floor, t.unit);
+      const newT = { ...fresh, id: t.id, rent: Math.round((700 + t.floor * 110) * rentBoost) };
       const tenants = s.tenants.map((x) => (x.id === a.id ? newT : x));
-      return { ...s, tenants, log: log(s, `🔑 New tenant signed: ${newT.name} (${fmt(newT.rent)}/mo).`, "good") };
+      return {
+        ...s,
+        tenants,
+        dialog: { speaker: newT.name, avatar: newT.avatar, text: `${newT.archetype}, just moved in. よろしく!`, tone: "good" },
+        log: log(s, `🔑 New tenant: ${newT.name} the ${newT.archetype} (${fmt(newT.rent)}/mo).`, "good"),
+      };
     }
     case "BUY": {
       const u = s.upgrades.find((x) => x.id === a.upgradeId);
       if (!u || u.owned || s.cash < u.cost) return s;
       let upgrades = s.upgrades.map((x) => (x.id === u.id ? { ...x, owned: true } : x));
       let tenants = s.tenants;
-      if (u.effect === "happy+10") tenants = tenants.map((t) => ({ ...t, happiness: Math.min(100, t.happiness + 10) }));
+      if (u.effect === "happy+15") tenants = tenants.map((t) => ({ ...t, happiness: Math.min(100, t.happiness + 15) }));
       if (u.effect === "rel+") tenants = tenants.map((t) => ({ ...t, reliability: Math.min(0.99, t.reliability + 0.08) }));
       if (u.effect === "expand") {
         tenants = [...tenants, newTenant(5, "A"), newTenant(5, "B")];
@@ -265,7 +411,7 @@ function reducer(s: State, a: Action): State {
     }
     case "BORROW": {
       if (a.amount <= 0) return s;
-      return { ...s, cash: s.cash + a.amount, loan: s.loan + a.amount, log: log(s, `💳 Took loan ${fmt(a.amount)} (2.5%/mo).`, "bad") };
+      return { ...s, cash: s.cash + a.amount, loan: s.loan + a.amount, log: log(s, `💳 Took loan ${fmt(a.amount)} (4%/mo!).`, "bad") };
     }
     case "REPAY": {
       const amt = Math.min(a.amount, s.cash, s.loan);
@@ -273,11 +419,16 @@ function reducer(s: State, a: Action): State {
       return { ...s, cash: s.cash - amt, loan: s.loan - amt, log: log(s, `💳 Repaid loan ${fmt(amt)}.`, "good") };
     }
     case "INSURE": {
-      if (s.insurance || s.cash < 1500) return s;
-      return { ...s, cash: s.cash - 1500, insurance: true, log: log(s, `🛡️ Insurance purchased — covers emergencies.`, "good") };
+      if (s.insurance || s.cash < 2200) return s;
+      return { ...s, cash: s.cash - 2200, insurance: true, log: log(s, `🛡️ Insurance purchased — covers emergencies.`, "good") };
     }
+    case "DIALOG":
+      return { ...s, dialog: a.dialog };
+    case "CLOSE_DIALOG":
+      return { ...s, dialog: null };
     case "RESET":
-      return { ...init, log: [{ id: UID++, month: 0, text: "Fresh start. Lease the building right.", tone: "info" }] };
+      UID = 100;
+      return { ...init, tenants: initialTenants(), log: [{ id: UID++, month: 0, text: "A new spring. A new chance.", tone: "info" }] };
   }
 }
 
@@ -302,10 +453,16 @@ function Bar({ value, color = "bg-accent" }: { value: number; color?: string }) 
 function Game() {
   const [s, dispatch] = useReducer(reducer, init);
   const [tab, setTab] = useState<"tower" | "bank" | "shop" | "log">("tower");
+  const [introIdx, setIntroIdx] = useState(0);
   const exp = useMemo(() => expenses(s), [s]);
   const occupied = s.tenants.filter((t) => t.status !== "vacant").length;
   const monthlyIncome = s.tenants.reduce((sum, t) => (t.status !== "vacant" ? sum + t.rent : sum), 0);
-  const netCashflow = monthlyIncome - exp.total - s.loan * 0.025 + s.bank * 0.005;
+  const netCashflow = monthlyIncome - exp.total - s.loan * 0.04 + s.bank * 0.003;
+
+  // Hydrate (randomize tenants & open intro) only on client
+  useEffect(() => {
+    dispatch({ type: "HYDRATE" });
+  }, []);
 
   const [floater, setFloater] = useState<{ id: number; text: string; tone: string } | null>(null);
   const prevCash = useRef(s.cash);
@@ -317,24 +474,36 @@ function Game() {
     prevCash.current = s.cash;
   }, [s.cash]);
 
+  const advanceDialog = () => {
+    // If we're inside the intro sequence
+    if (s.dialog && introIdx < INTRO_DIALOG.length - 1 && INTRO_DIALOG.includes(s.dialog as any)) {
+      const next = introIdx + 1;
+      setIntroIdx(next);
+      dispatch({ type: "DIALOG", dialog: INTRO_DIALOG[next] });
+    } else {
+      dispatch({ type: "CLOSE_DIALOG" });
+    }
+  };
+
   return (
     <main className="mx-auto max-w-7xl px-4 py-6 pb-24 md:px-8">
+      <SakuraBG />
       {/* Header */}
       <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-3">
-            <div className="grid h-10 w-10 place-items-center rounded-lg bg-gradient-to-br from-primary to-accent text-primary-foreground font-bold">T</div>
+            <div className="grid h-10 w-10 place-items-center rounded-lg bg-gradient-to-br from-primary to-accent text-primary-foreground font-bold">桜</div>
             <div>
-              <h1 className="text-2xl font-bold gold-text leading-none">Tower Tycoon</h1>
-              <p className="text-xs text-muted-foreground">Building management × cashflow strategy</p>
+              <h1 className="text-2xl font-bold gold-text leading-none">Sakura Heights</h1>
+              <p className="text-xs text-muted-foreground">A building management visual novel</p>
             </div>
           </div>
         </div>
         <div className="flex items-center gap-3">
-          <div className="rounded-full glass px-3 py-1.5 text-xs tabular">Month <span className="font-bold text-primary">{s.month}</span></div>
+          <div className="rounded-full glass px-3 py-1.5 text-xs tabular">Month <span className="font-bold text-primary">{s.month}</span> / 24</div>
           <button
             onClick={() => dispatch({ type: "ADVANCE" })}
-            disabled={s.gameOver}
+            disabled={s.gameOver || s.victory || !!s.dialog}
             className="pulse-glow rounded-lg bg-primary px-5 py-2.5 text-sm font-bold text-primary-foreground shadow-lg transition hover:opacity-90 disabled:opacity-40"
           >
             Advance Month →
@@ -358,7 +527,7 @@ function Game() {
           )}
         </div>
         <Stat label="Savings" value={fmt(s.bank)} />
-        <Stat label="Loan" value={fmt(s.loan)} accent={s.loan > 0 ? "text-destructive" : ""} />
+        <Stat label="Loan (4%/mo)" value={fmt(s.loan)} accent={s.loan > 0 ? "text-destructive" : ""} />
         <Stat label="Reputation" value={`${Math.round(s.reputation)}/100`} />
         <Stat label="Net / Month" value={fmt(netCashflow)} accent={netCashflow >= 0 ? "cash-text" : "text-destructive"} />
       </section>
@@ -386,7 +555,6 @@ function Game() {
           {tab === "log" && <LogView s={s} />}
         </section>
 
-        {/* Side panel */}
         <aside className="space-y-4">
           <div className="glass rounded-xl p-5">
             <h3 className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">Monthly Bills</h3>
@@ -411,15 +579,30 @@ function Game() {
           </div>
 
           <div className="glass rounded-xl p-5 border-primary/30">
-            <h3 className="text-sm font-semibold gold-text">💡 Tip</h3>
+            <h3 className="text-sm font-semibold gold-text">🦊 Yuki's Tip</h3>
             <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
-              Park surplus cash in <b className="text-foreground">Savings</b> for interest. Avoid loans unless an upgrade pays back fast. Late tenants? Remind first — eviction tanks reputation.
+              {s.cash < 1500
+                ? "Manager-san... cash is dangerously low. A loan might save us, but the 4% interest will haunt you."
+                : s.loan > 5000
+                ? "The loan is getting heavy. Repay as soon as you can — interest compounds every month."
+                : !s.insurance
+                ? "We should buy insurance soon. One burst pipe could ruin us."
+                : "We're stable. Park surplus in savings and consider an upgrade."}
             </p>
           </div>
         </aside>
       </div>
 
-      {s.gameOver && <GameOver onReset={() => dispatch({ type: "RESET" })} months={s.month} />}
+      {/* Visual novel dialog */}
+      {s.dialog && <DialogBox d={s.dialog} onNext={advanceDialog} />}
+
+      {(s.gameOver || s.victory) && (
+        <EndScreen
+          onReset={() => { setIntroIdx(0); dispatch({ type: "RESET" }); }}
+          months={s.month}
+          victory={s.victory}
+        />
+      )}
     </main>
   );
 }
@@ -433,6 +616,64 @@ function Row({ label, v, bold, good }: { label: string; v: string; bold?: boolea
   );
 }
 
+// ---------- Dialog Box ----------
+function DialogBox({ d, onNext }: { d: NonNullable<Dialog>; onNext: () => void }) {
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-40 p-4 pb-6 pointer-events-none">
+      <div className="mx-auto max-w-3xl pointer-events-auto">
+        <div className="glass rounded-2xl border-2 border-primary/40 p-5 shadow-2xl backdrop-blur-xl bg-card/80">
+          <div className="flex items-start gap-4">
+            <div className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-primary/30 to-accent/30 text-4xl border border-primary/30">
+              {d.avatar}
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-bold uppercase tracking-widest gold-text">{d.speaker}</div>
+              <p className="mt-1 text-sm leading-relaxed">{d.text}</p>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end">
+            <button
+              onClick={onNext}
+              className="rounded-md bg-primary px-4 py-1.5 text-xs font-bold text-primary-foreground hover:opacity-90"
+            >
+              ▶ Continue
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Sakura petals BG ----------
+function SakuraBG() {
+  // Deterministic positions to avoid hydration mismatch
+  const petals = Array.from({ length: 14 }, (_, i) => ({
+    left: (i * 7.3) % 100,
+    delay: (i * 0.7) % 8,
+    duration: 9 + (i % 5),
+    size: 10 + (i % 4) * 4,
+  }));
+  return (
+    <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+      {petals.map((p, i) => (
+        <div
+          key={i}
+          className="absolute top-[-20px] animate-petal"
+          style={{
+            left: `${p.left}%`,
+            animationDelay: `${p.delay}s`,
+            animationDuration: `${p.duration}s`,
+            fontSize: `${p.size}px`,
+          }}
+        >
+          🌸
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // ---------- Tower ----------
 function TowerView({ s, dispatch }: { s: State; dispatch: React.Dispatch<Action> }) {
   const floors = Array.from(new Set(s.tenants.map((t) => t.floor))).sort((a, b) => b - a);
@@ -442,7 +683,7 @@ function TowerView({ s, dispatch }: { s: State; dispatch: React.Dispatch<Action>
         <div key={floor} className="glass rounded-xl p-4">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="font-display font-semibold">Floor {floor}</h3>
-            <span className="text-xs text-muted-foreground tabular">Base rent {fmt(800 + floor * 120)}</span>
+            <span className="text-xs text-muted-foreground tabular">Base rent {fmt(700 + floor * 110)}</span>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             {s.tenants.filter((t) => t.floor === floor).map((t) => (
@@ -464,13 +705,21 @@ function FlatCard({ t, dispatch }: { t: Tenant; dispatch: React.Dispatch<Action>
     evicting: "bg-destructive/20 text-destructive border-destructive/40",
   };
   return (
-    <div className="rounded-lg border border-border bg-card/50 p-4">
-      <div className="flex items-start justify-between">
-        <div>
-          <div className="font-semibold">{t.status === "vacant" ? "Vacant Unit" : t.name}</div>
-          <div className="text-xs text-muted-foreground">Apt {t.floor}{t.unit} · {fmt(t.rent)}/mo</div>
+    <div className="rounded-lg border border-border bg-card/50 p-4 transition hover:border-primary/40">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-primary/20 to-accent/20 text-2xl border border-border">
+            {t.status === "vacant" ? "🚪" : t.avatar}
+          </div>
+          <div className="min-w-0">
+            <div className="font-semibold truncate">{t.status === "vacant" ? "Vacant Unit" : t.name}</div>
+            <div className="text-xs text-muted-foreground truncate">
+              {t.status === "vacant" ? `Apt ${t.floor}${t.unit}` : `${t.archetype} · Apt ${t.floor}${t.unit}`}
+            </div>
+            <div className="text-[11px] text-muted-foreground tabular">{fmt(t.rent)}/mo</div>
+          </div>
         </div>
-        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${statusColor[t.status]}`}>
+        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider whitespace-nowrap ${statusColor[t.status]}`}>
           {t.status === "late" ? `${t.monthsLate}mo late` : t.status}
         </span>
       </div>
@@ -494,7 +743,7 @@ function FlatCard({ t, dispatch }: { t: Tenant; dispatch: React.Dispatch<Action>
         {t.status === "late" && t.monthsLate >= 2 && (
           <button onClick={() => dispatch({ type: "EVICT", id: t.id })}
             className="rounded-md bg-destructive/20 px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/30">
-            ⚖️ Evict ($800)
+            ⚖️ Evict ($1,200)
           </button>
         )}
         {t.status === "vacant" && (
@@ -516,7 +765,7 @@ function BankView({ s, dispatch }: { s: State; dispatch: React.Dispatch<Action> 
   const [repay, setRepay] = useState(500);
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      <Panel title="🏦 Savings" sub="Earns 0.5% / month">
+      <Panel title="🏦 Savings" sub="Earns 0.3% / month">
         <div className="text-3xl font-bold cash-text tabular">{fmt(s.bank)}</div>
         <NumberRow value={dep} setValue={setDep} max={s.cash} label="Deposit" />
         <button onClick={() => dispatch({ type: "DEPOSIT", amount: dep })} className="w-full rounded-md bg-accent px-3 py-2 text-sm font-bold text-accent-foreground">Deposit</button>
@@ -524,7 +773,7 @@ function BankView({ s, dispatch }: { s: State; dispatch: React.Dispatch<Action> 
         <button onClick={() => dispatch({ type: "WITHDRAW", amount: wd })} className="w-full rounded-md bg-secondary px-3 py-2 text-sm font-medium">Withdraw</button>
       </Panel>
 
-      <Panel title="💳 Loans" sub="2.5% / month interest">
+      <Panel title="💳 Loans" sub="4% / month interest — handle with care">
         <div className="text-3xl font-bold tabular text-destructive">{fmt(s.loan)}</div>
         <NumberRow value={borrow} setValue={setBorrow} max={20000} label="Borrow" />
         <button onClick={() => dispatch({ type: "BORROW", amount: borrow })} className="w-full rounded-md bg-destructive/80 px-3 py-2 text-sm font-bold text-destructive-foreground">Take Loan</button>
@@ -532,15 +781,15 @@ function BankView({ s, dispatch }: { s: State; dispatch: React.Dispatch<Action> 
         <button onClick={() => dispatch({ type: "REPAY", amount: repay })} className="w-full rounded-md bg-secondary px-3 py-2 text-sm font-medium">Repay</button>
       </Panel>
 
-      <Panel title="🛡️ Insurance" sub="One-time $1,500 — covers emergencies forever">
+      <Panel title="🛡️ Insurance" sub="One-time $2,200 — covers emergencies forever">
         <button
           onClick={() => dispatch({ type: "INSURE" })}
-          disabled={s.insurance || s.cash < 1500}
+          disabled={s.insurance || s.cash < 2200}
           className="w-full rounded-md bg-primary px-3 py-3 text-sm font-bold text-primary-foreground disabled:opacity-40"
         >
-          {s.insurance ? "✅ Already Insured" : "Buy Insurance — $1,500"}
+          {s.insurance ? "✅ Already Insured" : "Buy Insurance — $2,200"}
         </button>
-        <p className="text-xs text-muted-foreground">Burst pipes, broken elevators, fires. Without coverage, one event can sink you.</p>
+        <p className="text-xs text-muted-foreground">Burst pipes, broken elevators, fires. Without coverage, one bad month sinks you.</p>
       </Panel>
 
       <Panel title="📊 Risk Profile" sub="Where you stand right now">
@@ -548,6 +797,7 @@ function BankView({ s, dispatch }: { s: State; dispatch: React.Dispatch<Action> 
           <Row label="Liquid runway" v={`${Math.max(0, Math.floor(s.cash / Math.max(1, expenses(s).total)))} months`} />
           <Row label="Debt-to-cash" v={s.cash > 0 ? `${(s.loan / s.cash).toFixed(2)}x` : "∞"} />
           <Row label="Vacancy" v={`${s.tenants.filter(t=>t.status==="vacant").length} units`} />
+          <Row label="Months to victory" v={`${Math.max(0, 25 - s.month)}`} />
         </ul>
       </Panel>
     </div>
@@ -625,14 +875,21 @@ function LogView({ s }: { s: State }) {
   );
 }
 
-// ---------- Game over ----------
-function GameOver({ onReset, months }: { onReset: () => void; months: number }) {
+// ---------- End screen ----------
+function EndScreen({ onReset, months, victory }: { onReset: () => void; months: number; victory: boolean }) {
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-background/80 backdrop-blur-sm p-4">
-      <div className="glass max-w-md rounded-2xl p-8 text-center">
-        <h2 className="text-3xl font-bold gold-text">Game Over</h2>
-        <p className="mt-2 text-muted-foreground">You ran the tower for <b className="text-foreground tabular">{months} months</b> before going under.</p>
-        <p className="mt-4 text-sm text-muted-foreground">Lessons: keep a cash buffer, insure early, don't over-leverage.</p>
+      <div className="glass max-w-md rounded-2xl p-8 text-center border-2 border-primary/40">
+        <div className="text-6xl mb-3">{victory ? "🌸" : "💀"}</div>
+        <h2 className="text-3xl font-bold gold-text">{victory ? "True Ending" : "Bad Ending"}</h2>
+        <p className="mt-2 text-muted-foreground">
+          {victory
+            ? `You ran Sakura Heights for ${months - 1} months and saved your grandfather's tower.`
+            : `Sakura Heights fell after ${months} months. Yuki bows deeply: "I'm sorry, manager-san..."`}
+        </p>
+        <p className="mt-4 text-sm text-muted-foreground">
+          {victory ? "Try again on a harder run, or expand to 5 floors next time." : "Lessons: keep cash buffer, insure early, don't over-borrow."}
+        </p>
         <button onClick={onReset} className="mt-6 rounded-lg bg-primary px-6 py-3 font-bold text-primary-foreground">Play Again</button>
       </div>
     </div>
