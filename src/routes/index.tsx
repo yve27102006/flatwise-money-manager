@@ -6,33 +6,31 @@ export const Route = createFileRoute("/")({
 });
 
 // ---------- Types ----------
-type FlatStatus = "paid" | "due" | "late" | "vacant" | "evicting";
+type FlatStatus = "paid" | "due" | "late" | "vacant";
 type Tenant = {
   id: number;
   name: string;
-  avatar: string; // emoji portrait
+  avatar: string;
   archetype: string;
   floor: number;
   unit: string;
   rent: number;
   status: FlatStatus;
   monthsLate: number;
-  happiness: number; // 0-100
-  reliability: number; // 0-1, hidden chance to pay on time
+  happiness: number;
+  reliability: number;
 };
 
 type LogEntry = { id: number; month: number; text: string; tone: "good" | "bad" | "info" | "gold" };
 
-type Upgrade = {
-  id: string;
-  name: string;
-  desc: string;
-  cost: number;
-  owned: boolean;
-  effect: string;
-};
+type Upgrade = { id: string; name: string; desc: string; cost: number; owned: boolean; effect: string };
+
+type FD = { id: number; principal: number; matureMonth: number; rate: number };
+type Bond = { id: number; principal: number; matureMonth: number };
 
 type Dialog = { speaker: string; avatar: string; text: string; tone?: "good" | "bad" | "info" | "gold" } | null;
+
+type Settings = { sound: boolean; gfx: "low" | "high"; user: string | null };
 
 type State = {
   cash: number;
@@ -49,13 +47,15 @@ type State = {
   insurance: boolean;
   hydrated: boolean;
   dialog: Dialog;
-  chapter: number;
+  fds: FD[];
+  bonds: Bond[];
+  pendingExpenseMod: number; // applied next ADVANCE (e.g. from quiz win)
 };
 
 // ---------- Helpers ----------
-const NAMES = ["Yuki","Hiro","Sakura","Akira","Rei","Kenji","Mika","Daichi","Hana","Sora","Kaito","Aoi","Ren","Yui","Haru","Ichika","Riku","Mei","Tsubasa","Nao"];
-const ARCHETYPES = ["Shy Artist","Ramen Chef","Salaryman","Idol Trainee","Gamer","Coffee Owner","Med Student","Game Dev","Florist","Cat Café Owner"];
-const AVATARS = ["🦊","🐱","🐰","🐼","🦝","🐧","🐺","🦄","🐸","🐯","🦁","🐹","🐨","🐻","🦉"];
+const NAMES = ["Yuki","Hiro","Sakura","Akira","Rei","Kenji","Mika","Daichi","Hana","Sora","Kaito","Aoi","Ren","Yui","Haru","Ichika"];
+const ARCHETYPES = ["Shy Artist","Ramen Chef","Salaryman","Idol Trainee","Gamer","Coffee Owner","Med Student","Game Dev"];
+const AVATARS = ["🦊","🐱","🐰","🐼","🦝","🐧","🐺","🦄","🐸","🐯","🦁","🐹"];
 
 const rand = (a: number, b: number) => Math.random() * (b - a) + a;
 const ri = (a: number, b: number) => Math.floor(rand(a, b + 1));
@@ -64,138 +64,74 @@ const pick = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
 
 let UID = 1;
 
-// Deterministic tenant for SSR-safe initial state (no Math.random)
 const seedTenant = (id: number, floor: number, unit: string): Tenant => ({
-  id,
-  name: NAMES[id % NAMES.length],
-  avatar: AVATARS[id % AVATARS.length],
+  id, name: NAMES[id % NAMES.length], avatar: AVATARS[id % AVATARS.length],
   archetype: ARCHETYPES[id % ARCHETYPES.length],
-  floor,
-  unit,
-  rent: 700 + floor * 110,
-  status: "paid",
-  monthsLate: 0,
-  happiness: 70,
-  reliability: 0.78,
+  floor, unit, rent: 600 + floor * 110, status: "due", monthsLate: 0, happiness: 70, reliability: 0.75,
 });
 
 const initialTenants = (): Tenant[] => {
   const t: Tenant[] = [];
   let id = 1;
-  for (let f = 1; f <= 4; f++) for (const u of ["A", "B"]) t.push(seedTenant(id++, f, u));
+  for (let f = 4; f >= 1; f--) for (const u of ["A","B","C"]) t.push(seedTenant(id++, f, u));
   UID = id;
   return t;
 };
 
-// Random tenant for client-side use only
 const newTenant = (floor: number, unit: string): Tenant => {
   const id = UID++;
   return {
-    id,
-    name: pick(NAMES),
-    avatar: pick(AVATARS),
-    archetype: pick(ARCHETYPES),
-    floor,
-    unit,
-    rent: 700 + floor * 110,
-    status: "paid",
-    monthsLate: 0,
-    happiness: ri(50, 85),
-    reliability: rand(0.55, 0.88),
+    id, name: pick(NAMES), avatar: pick(AVATARS), archetype: pick(ARCHETYPES),
+    floor, unit, rent: 600 + floor * 110, status: "due", monthsLate: 0,
+    happiness: ri(50, 85), reliability: rand(0.55, 0.88),
   };
 };
 
 const INITIAL_UPGRADES: Upgrade[] = [
-  { id: "solar", name: "☀️ Solar Panels", desc: "Cuts electricity bill 50%", cost: 5500, owned: false, effect: "elec-50" },
-  { id: "filter", name: "💧 Water Recycler", desc: "Cuts water bill 40%", cost: 3800, owned: false, effect: "water-40" },
-  { id: "garden", name: "🌸 Sakura Courtyard", desc: "+15 happiness all tenants", cost: 6500, owned: false, effect: "happy+15" },
-  { id: "smart", name: "🔐 Smart Locks", desc: "+8% reliability boost", cost: 3200, owned: false, effect: "rel+" },
-  { id: "lobby", name: "🏯 Marble Lobby", desc: "+15% rent on next signing", cost: 8500, owned: false, effect: "rent+" },
-  { id: "expand", name: "🏗️ Add 5th Floor (2 units)", desc: "Two new premium flats", cost: 16000, owned: false, effect: "expand" },
+  { id: "solar", name: "☀️ Solar Panels", desc: "Cuts electricity 50%", cost: 5500, owned: false, effect: "elec-50" },
+  { id: "filter", name: "💧 Water Recycler", desc: "Cuts water 40%", cost: 3800, owned: false, effect: "water-40" },
+  { id: "garden", name: "🌸 Sakura Courtyard", desc: "+15 happiness all", cost: 6500, owned: false, effect: "happy+15" },
+  { id: "smart", name: "🔐 Smart Locks", desc: "+8% reliability", cost: 3200, owned: false, effect: "rel+" },
+  { id: "lobby", name: "🏯 Marble Lobby", desc: "+15% rent on signing", cost: 8500, owned: false, effect: "rent+" },
 ];
 
 const init: State = {
-  cash: 2800,
-  bank: 0,
-  loan: 0,
-  reputation: 60,
-  month: 1,
-  tenants: initialTenants(),
-  upgrades: INITIAL_UPGRADES,
+  cash: 2800, bank: 0, loan: 0, reputation: 60, month: 1,
+  tenants: initialTenants(), upgrades: INITIAL_UPGRADES,
   baseExpense: { cleaning: 500, water: 750, electricity: 1100, maintenance: 500 },
-  log: [{ id: UID++, month: 0, text: "Sakura Heights — your late grandfather's tower. The deed is in your name now.", tone: "info" }],
-  gameOver: false,
-  victory: false,
-  insurance: false,
-  hydrated: false,
-  dialog: null,
-  chapter: 0,
+  log: [{ id: UID++, month: 0, text: "Sakura Heights — your grandfather's tower. Survive 24 months.", tone: "info" }],
+  gameOver: false, victory: false, insurance: false, hydrated: false, dialog: null,
+  fds: [], bonds: [], pendingExpenseMod: 0,
 };
 
-// ---------- Story / Dialog ----------
-const NARRATOR = { speaker: "Narrator", avatar: "📖" };
-const YUKI = { speaker: "Yuki (Caretaker)", avatar: "🦊" };
-
-const INTRO_DIALOG: NonNullable<Dialog>[] = [
-  { ...NARRATOR, text: "Spring, Tokyo. The cherry blossoms are falling on Sakura Heights — a 4-floor walk-up bleeding money since your grandfather passed.", tone: "info" },
-  { ...YUKI, text: "Welcome home, manager-san. I'm Yuki, the caretaker. I... I won't lie to you. We have $2,800 in cash and bills due at month's end.", tone: "info" },
-  { ...YUKI, text: "Tenants are unreliable. The bank circles like crows. If we go bankrupt, the tower is lost. But — survive 24 months and you'll prove yourself.", tone: "gold" },
-  { ...NARRATOR, text: "💴 Goal: Reach month 24 with a positive net worth. 💀 Ruin: Cash below -$3,000 with loan over $6,000.", tone: "gold" },
-];
-
-const CHAPTERS: { month: number; lines: NonNullable<Dialog>[] }[] = [
-  { month: 3, lines: [
-    { ...YUKI, text: "Chapter 1: The First Storm. Three months in. The neighborhood is starting to notice us, manager-san.", tone: "info" },
-  ]},
-  { month: 6, lines: [
-    { ...YUKI, text: "Chapter 2: Half a Year. We survived the spring. But summer brings broken AC units and tempers...", tone: "info" },
-  ]},
-  { month: 12, lines: [
-    { ...YUKI, text: "Chapter 3: One Year. You did it — a full year! Grandfather would be proud. But the real test is yet to come.", tone: "gold" },
-  ]},
-  { month: 18, lines: [
-    { ...YUKI, text: "Chapter 4: The Long Winter. Heating bills double. Watch the cash, manager-san.", tone: "bad" },
-  ]},
-  { month: 24, lines: [
-    { ...YUKI, text: "🌸 Final Chapter. You did it. Sakura Heights is YOURS — truly yours. Thank you, manager-san.", tone: "gold" },
-  ]},
-];
-
-const REMIND_LINES_GOOD = [
-  "ごめんなさい! Here's the rent, manager-san!",
-  "Ah— sorry! I lost track of the date.",
-  "You're too kind. Take it, please.",
-];
-const REMIND_LINES_BAD = [
-  "Tch. I'll pay when I pay.",
-  "I'm BUSY. Stop knocking!",
-  "...maybe next week. Maybe.",
-];
-const EVICT_LINES = [
-  "You'll regret this! I'll tell EVERYONE!",
-  "...I have nowhere else to go...",
-  "Fine. Take your tower. It's cursed anyway.",
-];
+const REMIND_GOOD = ["ごめんなさい! Here's the rent.", "Sorry— take it!", "You're too kind."];
+const REMIND_BAD = ["Tch. Later.", "I'm BUSY.", "...maybe next week."];
+const COLLECT_GOOD = ["どうぞ! Rent is here.", "Right on time, manager-san.", "Thank you for the upkeep!"];
+const COLLECT_DUE = ["Hmm... I forgot. Here.", "Ah— sorry I'm late!", "Take it. Don't tell anyone."];
 
 // ---------- Reducer ----------
 type Action =
   | { type: "HYDRATE" }
   | { type: "ADVANCE" }
+  | { type: "COLLECT"; id: number }
   | { type: "REMIND"; id: number }
   | { type: "EVICT"; id: number }
-  | { type: "REPAIR"; id: number }
+  | { type: "SIGN"; id: number }
   | { type: "BUY"; upgradeId: string }
   | { type: "DEPOSIT"; amount: number }
   | { type: "WITHDRAW"; amount: number }
   | { type: "BORROW"; amount: number }
   | { type: "REPAY"; amount: number }
   | { type: "INSURE" }
+  | { type: "OPEN_FD"; amount: number }
+  | { type: "BUY_BOND"; amount: number }
   | { type: "DIALOG"; dialog: Dialog }
   | { type: "CLOSE_DIALOG" }
+  | { type: "QUIZ_BONUS"; mod: number; text: string; tone: LogEntry["tone"] }
   | { type: "RESET" };
 
 const log = (s: State, text: string, tone: LogEntry["tone"] = "info"): LogEntry[] =>
-  [{ id: UID++, month: s.month, text, tone }, ...s.log].slice(0, 60);
+  [{ id: UID++, month: s.month, text, tone }, ...s.log].slice(0, 80);
 
 function expenses(s: State) {
   let { cleaning, water, electricity, maintenance } = s.baseExpense;
@@ -209,194 +145,165 @@ function reducer(s: State, a: Action): State {
   switch (a.type) {
     case "HYDRATE": {
       if (s.hydrated) return s;
-      // Randomize tenants on the client only — keeps SSR/CSR markup matching.
       const tenants = s.tenants.map((t) => ({
-        ...t,
-        name: pick(NAMES),
-        avatar: pick(AVATARS),
-        archetype: pick(ARCHETYPES),
-        happiness: ri(50, 85),
-        reliability: rand(0.55, 0.85),
+        ...t, name: pick(NAMES), avatar: pick(AVATARS), archetype: pick(ARCHETYPES),
+        happiness: ri(50, 85), reliability: rand(0.55, 0.85),
       }));
-      return { ...s, tenants, hydrated: true, dialog: INTRO_DIALOG[0], chapter: 0 };
+      return { ...s, tenants, hydrated: true };
     }
     case "ADVANCE": {
       let cash = s.cash;
       let rep = s.reputation;
-      let entries: LogEntry[] = s.log;
-      let collected = 0;
+      let entries = s.log;
       let newLate = 0;
-
+      // Anyone who didn't pay this month becomes late
       const tenants: Tenant[] = s.tenants.map((t) => {
-        if (t.status === "vacant" || t.status === "evicting") return t;
-        // Harder: smaller reputation bonus, baseline reliability dragged down
-        const willPay = Math.random() < (t.reliability * (0.55 + s.reputation / 320));
-        if (willPay) {
-          collected += t.rent;
-          return { ...t, status: "paid", monthsLate: 0, happiness: Math.min(100, t.happiness + 1) };
-        } else {
-          newLate++;
-          const monthsLate = t.monthsLate + 1;
-          const status: FlatStatus = monthsLate >= 2 ? "late" : "due";
-          return { ...t, status, monthsLate, happiness: Math.max(0, t.happiness - 3) };
+        if (t.status === "vacant") return t;
+        if (t.status === "paid") {
+          // roll for next month's willingness
+          const willPay = Math.random() < (t.reliability * (0.55 + s.reputation / 320));
+          return willPay
+            ? { ...t, status: "due", monthsLate: 0 }
+            : { ...t, status: "due", monthsLate: 0, happiness: Math.max(0, t.happiness - 1) };
         }
+        // still due/late from before — escalate
+        newLate++;
+        const monthsLate = t.monthsLate + 1;
+        return { ...t, status: monthsLate >= 2 ? "late" : "due", monthsLate, happiness: Math.max(0, t.happiness - 4) };
       });
 
-      cash += collected;
       const exp = expenses(s);
-      cash -= exp.total;
+      const expMod = s.pendingExpenseMod;
+      cash -= Math.max(0, exp.total + expMod);
 
-      // Seasonal surcharge — heating/cooling
       const seasonMonth = ((s.month - 1) % 12) + 1;
       let seasonCost = 0;
-      if (seasonMonth === 1 || seasonMonth === 2 || seasonMonth === 12) seasonCost = ri(400, 800); // winter heating
-      else if (seasonMonth === 7 || seasonMonth === 8) seasonCost = ri(300, 650); // summer AC
+      if (seasonMonth <= 2 || seasonMonth === 12) seasonCost = ri(400, 800);
+      else if (seasonMonth === 7 || seasonMonth === 8) seasonCost = ri(300, 650);
       if (seasonCost) cash -= seasonCost;
 
-      // Random event — harsher
       let eventText: string | null = null;
       let eventTone: LogEntry["tone"] = "info";
       const roll = Math.random();
-      if (roll < 0.22) {
+      if (roll < 0.20) {
         const cost = ri(900, 2400);
-        if (s.insurance) {
-          eventText = `🚿 Burst pipe! Insurance covered ${fmt(cost)}.`;
-          eventTone = "good";
-        } else {
-          cash -= cost;
-          eventText = `🚿 Burst pipe! Emergency repair cost ${fmt(cost)}.`;
-          eventTone = "bad";
-        }
-      } else if (roll < 0.30) {
-        const bonus = ri(300, 900);
-        cash += bonus;
-        eventText = `📈 Property values rising! Bonus appraisal: ${fmt(bonus)}.`;
-        eventTone = "gold";
-      } else if (roll < 0.40) {
-        rep = Math.max(0, rep - 7);
-        eventText = `📰 Noise complaint filed with the ward office. Reputation -7.`;
-        eventTone = "bad";
-      } else if (roll < 0.46) {
-        rep = Math.min(100, rep + 4);
-        eventText = `🌟 Glowing online review. Reputation +4.`;
-        eventTone = "good";
-      } else if (roll < 0.54) {
+        if (s.insurance) { eventText = `🚿 Burst pipe! Insurance covered ${fmt(cost)}.`; eventTone = "good"; }
+        else { cash -= cost; eventText = `🚿 Burst pipe! Repair ${fmt(cost)}.`; eventTone = "bad"; }
+      } else if (roll < 0.28) { const b = ri(300, 900); cash += b; eventText = `📈 Bonus appraisal: ${fmt(b)}.`; eventTone = "gold"; }
+      else if (roll < 0.38) { rep = Math.max(0, rep - 7); eventText = `📰 Noise complaint. Rep -7.`; eventTone = "bad"; }
+      else if (roll < 0.50) {
         const cost = ri(600, 1500);
-        if (s.insurance) {
-          eventText = `⚡ Elevator broke! Insurance covered ${fmt(cost)}.`;
-          eventTone = "good";
-        } else {
-          cash -= cost;
-          eventText = `⚡ Elevator broke! Repair cost ${fmt(cost)}.`;
-          eventTone = "bad";
-        }
-      } else if (roll < 0.60) {
-        // Tax / inspection
-        const cost = ri(500, 1100);
-        cash -= cost;
-        eventText = `🏛️ City inspection fee: ${fmt(cost)}.`;
-        eventTone = "bad";
+        if (s.insurance) { eventText = `⚡ Elevator broke! Insurance paid ${fmt(cost)}.`; eventTone = "good"; }
+        else { cash -= cost; eventText = `⚡ Elevator! ${fmt(cost)}.`; eventTone = "bad"; }
       }
 
-      const bankInterest = s.bank * 0.003; // savings nerfed
-      const loanInterest = s.loan * 0.04;  // loans punishing
+      const bankInterest = s.bank * 0.003;
+      const loanInterest = s.loan * 0.04;
       cash -= loanInterest;
-
       rep = Math.max(0, Math.min(100, rep - newLate * 0.8));
 
-      entries = log({ ...s, log: entries }, `Month ${s.month}: collected ${fmt(collected)}, expenses ${fmt(exp.total + seasonCost)}.`, "info");
+      // FDs maturing
+      const matFds: FD[] = [];
+      const remainFds = s.fds.filter((f) => {
+        if (s.month + 1 >= f.matureMonth) { matFds.push(f); return false; }
+        return true;
+      });
+      let fdPayout = 0;
+      for (const f of matFds) fdPayout += f.principal * (1 + f.rate);
+      cash += fdPayout;
+
+      // Bonds maturing
+      const matBonds: Bond[] = [];
+      const remainBonds = s.bonds.filter((b) => {
+        if (s.month + 1 >= b.matureMonth) { matBonds.push(b); return false; }
+        return true;
+      });
+      let bondPayout = 0;
+      for (const b of matBonds) bondPayout += b.principal * rand(0.85, 1.45);
+      cash += bondPayout;
+
+      entries = log({ ...s, log: entries }, `Month ${s.month} closed. Bills ${fmt(exp.total + expMod + seasonCost)}.`, "info");
+      if (expMod < 0) entries = log({ ...s, log: entries }, `🧠 Quiz bonus reduced bills by ${fmt(-expMod)}.`, "good");
+      if (expMod > 0) entries = log({ ...s, log: entries }, `❌ Quiz penalty added ${fmt(expMod)}.`, "bad");
       if (seasonCost) entries = log({ ...s, log: entries }, `🌡️ Seasonal surcharge: ${fmt(seasonCost)}.`, "bad");
-      if (loanInterest > 0) entries = log({ ...s, log: entries }, `Loan interest: ${fmt(loanInterest)} (4%/mo).`, "bad");
+      if (loanInterest > 0) entries = log({ ...s, log: entries }, `Loan interest: ${fmt(loanInterest)}.`, "bad");
       if (bankInterest > 0) entries = log({ ...s, log: entries }, `Savings interest: ${fmt(bankInterest)}.`, "good");
+      if (fdPayout > 0) entries = log({ ...s, log: entries }, `🏦 FD matured: ${fmt(fdPayout)}.`, "gold");
+      if (bondPayout > 0) entries = log({ ...s, log: entries }, `📜 Bond matured: ${fmt(bondPayout)}.`, "gold");
       if (eventText) entries = log({ ...s, log: entries }, eventText, eventTone);
 
       const newMonth = s.month + 1;
       const gameOver = cash < -3000 && s.loan > 6000;
       const victory = !gameOver && newMonth > 24;
-      if (gameOver) entries = log({ ...s, log: entries }, `💀 The bank seized Sakura Heights. Game over.`, "bad");
-      if (victory) entries = log({ ...s, log: entries }, `🌸 You proved yourself. The tower is yours.`, "gold");
-
-      // Chapter dialog trigger
-      let dialog: Dialog = s.dialog;
-      let chapter = s.chapter;
-      const chap = CHAPTERS.find((c) => c.month === newMonth);
-      if (chap && !dialog) {
-        dialog = chap.lines[0];
-        chapter = newMonth;
-      }
+      if (gameOver) entries = log({ ...s, log: entries }, `💀 The bank seized Sakura Heights.`, "bad");
+      if (victory) entries = log({ ...s, log: entries }, `🌸 You proved yourself.`, "gold");
 
       return {
+        ...s, cash, bank: s.bank + bankInterest, reputation: rep, month: newMonth, tenants,
+        log: entries, gameOver, victory, fds: remainFds, bonds: remainBonds, pendingExpenseMod: 0,
+      };
+    }
+    case "COLLECT": {
+      const t = s.tenants.find((x) => x.id === a.id);
+      if (!t || t.status === "paid" || t.status === "vacant") return s;
+      const lines = t.status === "due" ? COLLECT_GOOD : COLLECT_DUE;
+      return {
         ...s,
-        cash,
-        bank: s.bank + bankInterest,
-        reputation: rep,
-        month: newMonth,
-        tenants,
-        log: entries,
-        gameOver,
-        victory,
-        dialog,
-        chapter,
+        cash: s.cash + t.rent,
+        tenants: s.tenants.map((x) => x.id === t.id ? { ...x, status: "paid" as FlatStatus, monthsLate: 0, happiness: Math.min(100, x.happiness + 2) } : x),
+        dialog: { speaker: t.name, avatar: t.avatar, text: `${pick(lines)} (+${fmt(t.rent)})`, tone: "good" },
+        log: log(s, `💴 Collected ${fmt(t.rent)} from ${t.name}.`, "good"),
       };
     }
     case "REMIND": {
-      const target = s.tenants.find((t) => t.id === a.id);
-      if (!target || (target.status !== "due" && target.status !== "late")) return s;
-      const success = Math.random() < 0.45; // harder
-      const tenants: Tenant[] = s.tenants.map((t) => {
-        if (t.id !== a.id) return t;
-        return success
-          ? { ...t, status: "paid" as FlatStatus, monthsLate: 0 }
-          : { ...t, happiness: Math.max(0, t.happiness - 7) };
-      });
-      const cash = success ? s.cash + target.rent : s.cash;
-      const line = success ? pick(REMIND_LINES_GOOD) : pick(REMIND_LINES_BAD);
+      const t = s.tenants.find((x) => x.id === a.id);
+      if (!t || (t.status !== "due" && t.status !== "late")) return s;
+      const ok = Math.random() < 0.45;
+      if (ok) {
+        return {
+          ...s, cash: s.cash + t.rent,
+          tenants: s.tenants.map((x) => x.id === t.id ? { ...x, status: "paid" as FlatStatus, monthsLate: 0 } : x),
+          dialog: { speaker: t.name, avatar: t.avatar, text: pick(REMIND_GOOD), tone: "good" },
+          log: log(s, `📞 ${t.name} paid after a reminder.`, "good"),
+        };
+      }
       return {
         ...s,
-        cash,
-        tenants,
-        dialog: { speaker: target.name, avatar: target.avatar, text: line, tone: success ? "good" : "bad" },
-        log: log(s, success ? `📞 ${target.name} paid after a reminder.` : `📞 ${target.name} ignored the reminder.`, success ? "good" : "bad"),
+        tenants: s.tenants.map((x) => x.id === t.id ? { ...x, happiness: Math.max(0, x.happiness - 7) } : x),
+        dialog: { speaker: t.name, avatar: t.avatar, text: pick(REMIND_BAD), tone: "bad" },
+        log: log(s, `📞 ${t.name} ignored you.`, "bad"),
       };
     }
     case "EVICT": {
       const t = s.tenants.find((x) => x.id === a.id);
       if (!t) return s;
-      const cost = 1200; // harder
-      const tenants = s.tenants.map((x) => (x.id === a.id ? { ...x, status: "vacant" as FlatStatus, name: "—", monthsLate: 0 } : x));
       return {
-        ...s,
-        cash: s.cash - cost,
-        reputation: Math.max(0, s.reputation - 10),
-        tenants,
-        dialog: { speaker: t.name, avatar: t.avatar, text: pick(EVICT_LINES), tone: "bad" },
-        log: log(s, `⚖️ Evicted ${t.name} (legal cost ${fmt(cost)}). Unit vacant. Reputation -10.`, "bad"),
+        ...s, cash: s.cash - 1200, reputation: Math.max(0, s.reputation - 10),
+        tenants: s.tenants.map((x) => x.id === t.id ? { ...x, status: "vacant" as FlatStatus, name: "—", monthsLate: 0 } : x),
+        dialog: { speaker: t.name, avatar: t.avatar, text: "...you'll regret this.", tone: "bad" },
+        log: log(s, `⚖️ Evicted ${t.name}. -$1,200, -10 rep.`, "bad"),
       };
     }
-    case "REPAIR": {
+    case "SIGN": {
       const t = s.tenants.find((x) => x.id === a.id);
       if (!t || t.status !== "vacant") return s;
-      const rentBoost = s.upgrades.find((u) => u.id === "lobby")?.owned ? 1.15 : 1;
+      const boost = s.upgrades.find((u) => u.id === "lobby")?.owned ? 1.15 : 1;
       const fresh = newTenant(t.floor, t.unit);
-      const newT = { ...fresh, id: t.id, rent: Math.round((700 + t.floor * 110) * rentBoost) };
-      const tenants = s.tenants.map((x) => (x.id === a.id ? newT : x));
+      const nt = { ...fresh, id: t.id, rent: Math.round((600 + t.floor * 110) * boost) };
       return {
         ...s,
-        tenants,
-        dialog: { speaker: newT.name, avatar: newT.avatar, text: `${newT.archetype}, just moved in. よろしく!`, tone: "good" },
-        log: log(s, `🔑 New tenant: ${newT.name} the ${newT.archetype} (${fmt(newT.rent)}/mo).`, "good"),
+        tenants: s.tenants.map((x) => x.id === t.id ? nt : x),
+        dialog: { speaker: nt.name, avatar: nt.avatar, text: `${nt.archetype}, よろしく!`, tone: "good" },
+        log: log(s, `🔑 Signed ${nt.name} (${fmt(nt.rent)}/mo).`, "good"),
       };
     }
     case "BUY": {
       const u = s.upgrades.find((x) => x.id === a.upgradeId);
       if (!u || u.owned || s.cash < u.cost) return s;
-      let upgrades = s.upgrades.map((x) => (x.id === u.id ? { ...x, owned: true } : x));
+      let upgrades = s.upgrades.map((x) => x.id === u.id ? { ...x, owned: true } : x);
       let tenants = s.tenants;
       if (u.effect === "happy+15") tenants = tenants.map((t) => ({ ...t, happiness: Math.min(100, t.happiness + 15) }));
       if (u.effect === "rel+") tenants = tenants.map((t) => ({ ...t, reliability: Math.min(0.99, t.reliability + 0.08) }));
-      if (u.effect === "expand") {
-        tenants = [...tenants, newTenant(5, "A"), newTenant(5, "B")];
-      }
       return { ...s, cash: s.cash - u.cost, upgrades, tenants, log: log(s, `🏗️ Built: ${u.name}.`, "gold") };
     }
     case "DEPOSIT": {
@@ -411,487 +318,544 @@ function reducer(s: State, a: Action): State {
     }
     case "BORROW": {
       if (a.amount <= 0) return s;
-      return { ...s, cash: s.cash + a.amount, loan: s.loan + a.amount, log: log(s, `💳 Took loan ${fmt(a.amount)} (4%/mo!).`, "bad") };
+      return { ...s, cash: s.cash + a.amount, loan: s.loan + a.amount, log: log(s, `💳 Loan +${fmt(a.amount)} (4%/mo).`, "bad") };
     }
     case "REPAY": {
       const amt = Math.min(a.amount, s.cash, s.loan);
       if (amt <= 0) return s;
-      return { ...s, cash: s.cash - amt, loan: s.loan - amt, log: log(s, `💳 Repaid loan ${fmt(amt)}.`, "good") };
+      return { ...s, cash: s.cash - amt, loan: s.loan - amt, log: log(s, `💳 Repaid ${fmt(amt)}.`, "good") };
     }
     case "INSURE": {
       if (s.insurance || s.cash < 2200) return s;
-      return { ...s, cash: s.cash - 2200, insurance: true, log: log(s, `🛡️ Insurance purchased — covers emergencies.`, "good") };
+      return { ...s, cash: s.cash - 2200, insurance: true, log: log(s, `🛡️ Insurance acquired.`, "good") };
     }
-    case "DIALOG":
-      return { ...s, dialog: a.dialog };
-    case "CLOSE_DIALOG":
-      return { ...s, dialog: null };
+    case "OPEN_FD": {
+      if (a.amount <= 0 || a.amount > s.cash) return s;
+      const fd: FD = { id: UID++, principal: a.amount, matureMonth: s.month + 6, rate: 0.06 };
+      return { ...s, cash: s.cash - a.amount, fds: [...s.fds, fd], log: log(s, `📥 FD ${fmt(a.amount)} locked 6mo @ 6%.`, "info") };
+    }
+    case "BUY_BOND": {
+      if (a.amount <= 0 || a.amount > s.cash) return s;
+      const b: Bond = { id: UID++, principal: a.amount, matureMonth: s.month + 3 };
+      return { ...s, cash: s.cash - a.amount, bonds: [...s.bonds, b], log: log(s, `📜 Bond ${fmt(a.amount)} (3mo, risky).`, "info") };
+    }
+    case "QUIZ_BONUS":
+      return { ...s, pendingExpenseMod: a.mod, log: log(s, a.text, a.tone) };
+    case "DIALOG": return { ...s, dialog: a.dialog };
+    case "CLOSE_DIALOG": return { ...s, dialog: null };
     case "RESET":
       UID = 100;
-      return { ...init, tenants: initialTenants(), log: [{ id: UID++, month: 0, text: "A new spring. A new chance.", tone: "info" }] };
+      return { ...init, tenants: initialTenants(), log: [{ id: UID++, month: 0, text: "A new spring.", tone: "info" }] };
   }
 }
 
-// ---------- UI ----------
-function Stat({ label, value, accent }: { label: string; value: string; accent?: string }) {
-  return (
-    <div className="glass rounded-xl p-4">
-      <div className="text-[11px] uppercase tracking-widest text-muted-foreground">{label}</div>
-      <div className={`mt-1 text-2xl font-bold tabular ${accent ?? ""}`}>{value}</div>
-    </div>
-  );
-}
-
-function Bar({ value, color = "bg-accent" }: { value: number; color?: string }) {
-  return (
-    <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-      <div className={`h-full ${color}`} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
-    </div>
-  );
-}
+// ============= UI =============
 
 function Game() {
   const [s, dispatch] = useReducer(reducer, init);
-  const [tab, setTab] = useState<"tower" | "bank" | "shop" | "log">("tower");
-  const [introIdx, setIntroIdx] = useState(0);
+  const [tab, setTab] = useState<"bank" | "home" | "shop">("home");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [quizOpen, setQuizOpen] = useState(false);
+  const [settings, setSettings] = useState<Settings>({ sound: true, gfx: "high", user: null });
+
+  useEffect(() => { dispatch({ type: "HYDRATE" }); }, []);
+
   const exp = useMemo(() => expenses(s), [s]);
   const occupied = s.tenants.filter((t) => t.status !== "vacant").length;
-  const monthlyIncome = s.tenants.reduce((sum, t) => (t.status !== "vacant" ? sum + t.rent : sum), 0);
-  const netCashflow = monthlyIncome - exp.total - s.loan * 0.04 + s.bank * 0.003;
-
-  // Hydrate (randomize tenants & open intro) only on client
-  useEffect(() => {
-    dispatch({ type: "HYDRATE" });
-  }, []);
 
   const [floater, setFloater] = useState<{ id: number; text: string; tone: string } | null>(null);
   const prevCash = useRef(s.cash);
   useEffect(() => {
-    const delta = s.cash - prevCash.current;
-    if (Math.abs(delta) > 1) {
-      setFloater({ id: Date.now(), text: `${delta > 0 ? "+" : ""}${fmt(delta)}`, tone: delta > 0 ? "good" : "bad" });
-    }
+    const d = s.cash - prevCash.current;
+    if (Math.abs(d) > 1) setFloater({ id: Date.now(), text: `${d > 0 ? "+" : ""}${fmt(d)}`, tone: d > 0 ? "good" : "bad" });
     prevCash.current = s.cash;
   }, [s.cash]);
 
-  const advanceDialog = () => {
-    // If we're inside the intro sequence
-    if (s.dialog && introIdx < INTRO_DIALOG.length - 1 && INTRO_DIALOG.includes(s.dialog as any)) {
-      const next = introIdx + 1;
-      setIntroIdx(next);
-      dispatch({ type: "DIALOG", dialog: INTRO_DIALOG[next] });
-    } else {
-      dispatch({ type: "CLOSE_DIALOG" });
-    }
-  };
+  const onAdvance = () => setQuizOpen(true);
 
   return (
-    <main className="mx-auto max-w-7xl px-4 py-6 pb-24 md:px-8">
-      <SakuraBG />
-      {/* Header */}
-      <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="grid h-10 w-10 place-items-center rounded-lg bg-gradient-to-br from-primary to-accent text-primary-foreground font-bold">桜</div>
-            <div>
-              <h1 className="text-2xl font-bold gold-text leading-none">Sakura Heights</h1>
-              <p className="text-xs text-muted-foreground">A building management visual novel</p>
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <div className="rounded-full glass px-3 py-1.5 text-xs tabular">Month <span className="font-bold text-primary">{s.month}</span> / 24</div>
-          <button
-            onClick={() => dispatch({ type: "ADVANCE" })}
-            disabled={s.gameOver || s.victory || !!s.dialog}
-            className="pulse-glow rounded-lg bg-primary px-5 py-2.5 text-sm font-bold text-primary-foreground shadow-lg transition hover:opacity-90 disabled:opacity-40"
-          >
-            Advance Month →
-          </button>
-        </div>
-      </header>
+    <main className="min-h-screen w-full grid place-items-center p-4 md:p-8">
+      {settings.gfx === "high" && <SakuraBG />}
 
-      {/* Stats */}
-      <section className="grid grid-cols-2 gap-3 md:grid-cols-5">
-        <div className="relative">
-          <Stat label="Cash" value={fmt(s.cash)} accent="cash-text" />
-          {floater && (
-            <div
-              key={floater.id}
-              className={`pointer-events-none absolute right-3 top-3 animate-float-up text-sm font-bold ${
-                floater.tone === "good" ? "text-accent" : "text-destructive"
-              }`}
+      <div className="phone-frame">
+        {/* Phone bezel top */}
+        <div className="phone-bezel-top">
+          <div className="phone-camera" />
+          <div className="phone-speaker" />
+        </div>
+
+        {/* Phone screen */}
+        <div className="phone-screen">
+          {/* Top bar */}
+          <header className="phone-topbar">
+            <button
+              onClick={() => setInfoOpen(true)}
+              className="info-circle"
+              aria-label="Info"
+              title="Building info"
+            >i</button>
+            <div className="title-stack">
+              <div className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground">Sakura Heights</div>
+              <div className="text-sm font-bold gold-text leading-tight">Month {s.month} / 24 · {fmt(s.cash)}</div>
+            </div>
+            <button
+              onClick={() => setSettingsOpen(true)}
+              className="hamburger"
+              aria-label="Settings"
             >
-              {floater.text}
-            </div>
-          )}
+              <span /><span /><span />
+            </button>
+          </header>
+
+          {/* Content area */}
+          <div className="phone-content">
+            {tab === "home" && (
+              <HomeView s={s} exp={exp} dispatch={dispatch} onAdvance={onAdvance} occupied={occupied} floater={floater} />
+            )}
+            {tab === "bank" && <BankView s={s} dispatch={dispatch} />}
+            {tab === "shop" && <ShopView s={s} dispatch={dispatch} onAdvance={onAdvance} />}
+          </div>
+
+          {/* Bottom nav */}
+          <nav className="phone-bottomnav">
+            <NavBtn active={tab === "bank"} onClick={() => setTab("bank")} icon="🏦" label="Bank" />
+            <NavBtn active={tab === "home"} onClick={() => setTab("home")} icon="🏢" label="Home" big />
+            <NavBtn active={tab === "shop"} onClick={() => setTab("shop")} icon="💎" label="Upgrade" />
+          </nav>
         </div>
-        <Stat label="Savings" value={fmt(s.bank)} />
-        <Stat label="Loan (4%/mo)" value={fmt(s.loan)} accent={s.loan > 0 ? "text-destructive" : ""} />
-        <Stat label="Reputation" value={`${Math.round(s.reputation)}/100`} />
-        <Stat label="Net / Month" value={fmt(netCashflow)} accent={netCashflow >= 0 ? "cash-text" : "text-destructive"} />
-      </section>
 
-      {/* Tabs */}
-      <nav className="mt-8 flex gap-1 rounded-xl glass p-1 w-fit">
-        {(["tower", "bank", "shop", "log"] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={`rounded-lg px-4 py-2 text-sm font-medium capitalize transition ${
-              tab === t ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t === "tower" ? "🏢 Tower" : t === "bank" ? "🏦 Bank" : t === "shop" ? "🛠️ Upgrades" : "📜 Log"}
-          </button>
-        ))}
-      </nav>
-
-      <div className="mt-6 grid gap-6 lg:grid-cols-[1fr,360px]">
-        <section>
-          {tab === "tower" && <TowerView s={s} dispatch={dispatch} />}
-          {tab === "bank" && <BankView s={s} dispatch={dispatch} />}
-          {tab === "shop" && <ShopView s={s} dispatch={dispatch} />}
-          {tab === "log" && <LogView s={s} />}
-        </section>
-
-        <aside className="space-y-4">
-          <div className="glass rounded-xl p-5">
-            <h3 className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">Monthly Bills</h3>
-            <ul className="mt-3 space-y-2 text-sm">
-              <Row label="🧹 Cleaning" v={fmt(exp.cleaning)} />
-              <Row label="💧 Water" v={fmt(exp.water)} />
-              <Row label="⚡ Electricity" v={fmt(exp.electricity)} />
-              <Row label="🔧 Maintenance" v={fmt(exp.maintenance)} />
-              <div className="my-2 h-px bg-border" />
-              <Row label="Total" v={fmt(exp.total)} bold />
-              <Row label="Expected Income" v={fmt(monthlyIncome)} good />
-            </ul>
-          </div>
-
-          <div className="glass rounded-xl p-5">
-            <h3 className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">Building</h3>
-            <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
-              <div><div className="text-xs text-muted-foreground">Occupied</div><div className="text-xl font-bold tabular">{occupied}/{s.tenants.length}</div></div>
-              <div><div className="text-xs text-muted-foreground">Insured</div><div className="text-xl font-bold">{s.insurance ? "✅" : "—"}</div></div>
-            </div>
-            <div className="mt-3"><div className="text-xs text-muted-foreground mb-1">Reputation</div><Bar value={s.reputation} color="bg-primary" /></div>
-          </div>
-
-          <div className="glass rounded-xl p-5 border-primary/30">
-            <h3 className="text-sm font-semibold gold-text">🦊 Yuki's Tip</h3>
-            <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
-              {s.cash < 1500
-                ? "Manager-san... cash is dangerously low. A loan might save us, but the 4% interest will haunt you."
-                : s.loan > 5000
-                ? "The loan is getting heavy. Repay as soon as you can — interest compounds every month."
-                : !s.insurance
-                ? "We should buy insurance soon. One burst pipe could ruin us."
-                : "We're stable. Park surplus in savings and consider an upgrade."}
-            </p>
-          </div>
-        </aside>
+        {/* Phone bezel bottom */}
+        <div className="phone-bezel-bottom">
+          <div className="phone-home-indicator" />
+        </div>
       </div>
 
-      {/* Visual novel dialog */}
-      {s.dialog && <DialogBox d={s.dialog} onNext={advanceDialog} />}
-
-      {(s.gameOver || s.victory) && (
-        <EndScreen
-          onReset={() => { setIntroIdx(0); dispatch({ type: "RESET" }); }}
-          months={s.month}
-          victory={s.victory}
+      {/* Overlays — pinned to phone */}
+      {s.dialog && <DialogBox d={s.dialog} onNext={() => dispatch({ type: "CLOSE_DIALOG" })} dispatch={dispatch} s={s} />}
+      {settingsOpen && <SettingsPanel settings={settings} setSettings={setSettings} onClose={() => setSettingsOpen(false)} onReset={() => { dispatch({ type: "RESET" }); setSettingsOpen(false); }} />}
+      {infoOpen && <InfoPanel s={s} exp={exp} onClose={() => setInfoOpen(false)} />}
+      {quizOpen && (
+        <QuizModal
+          month={s.month}
+          onSubmit={(correct) => {
+            if (correct) dispatch({ type: "QUIZ_BONUS", mod: -Math.round(exp.total * 0.2), text: "🧩 Puzzle solved! Maintenance crew worked efficiently.", tone: "good" });
+            else dispatch({ type: "QUIZ_BONUS", mod: 250, text: "🧩 Puzzle failed — botched maintenance cost extra.", tone: "bad" });
+            setQuizOpen(false);
+            setTimeout(() => dispatch({ type: "ADVANCE" }), 80);
+          }}
+          onClose={() => setQuizOpen(false)}
         />
+      )}
+      {(s.gameOver || s.victory) && (
+        <EndScreen onReset={() => dispatch({ type: "RESET" })} months={s.month} victory={s.victory} />
       )}
     </main>
   );
 }
 
-function Row({ label, v, bold, good }: { label: string; v: string; bold?: boolean; good?: boolean }) {
-  return (
-    <li className="flex justify-between">
-      <span className="text-muted-foreground">{label}</span>
-      <span className={`tabular ${bold ? "font-bold" : ""} ${good ? "cash-text font-semibold" : ""}`}>{v}</span>
-    </li>
-  );
-}
-
-// ---------- Dialog Box ----------
-function DialogBox({ d, onNext }: { d: NonNullable<Dialog>; onNext: () => void }) {
-  return (
-    <div className="fixed inset-x-0 bottom-0 z-40 p-4 pb-6 pointer-events-none">
-      <div className="mx-auto max-w-3xl pointer-events-auto">
-        <div className="glass rounded-2xl border-2 border-primary/40 p-5 shadow-2xl backdrop-blur-xl bg-card/80">
-          <div className="flex items-start gap-4">
-            <div className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-primary/30 to-accent/30 text-4xl border border-primary/30">
-              {d.avatar}
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="text-xs font-bold uppercase tracking-widest gold-text">{d.speaker}</div>
-              <p className="mt-1 text-sm leading-relaxed">{d.text}</p>
-            </div>
-          </div>
-          <div className="mt-4 flex justify-end">
-            <button
-              onClick={onNext}
-              className="rounded-md bg-primary px-4 py-1.5 text-xs font-bold text-primary-foreground hover:opacity-90"
-            >
-              ▶ Continue
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ---------- Sakura petals BG ----------
-function SakuraBG() {
-  // Deterministic positions to avoid hydration mismatch
-  const petals = Array.from({ length: 14 }, (_, i) => ({
-    left: (i * 7.3) % 100,
-    delay: (i * 0.7) % 8,
-    duration: 9 + (i % 5),
-    size: 10 + (i % 4) * 4,
-  }));
-  return (
-    <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
-      {petals.map((p, i) => (
-        <div
-          key={i}
-          className="absolute top-[-20px] animate-petal"
-          style={{
-            left: `${p.left}%`,
-            animationDelay: `${p.delay}s`,
-            animationDuration: `${p.duration}s`,
-            fontSize: `${p.size}px`,
-          }}
-        >
-          🌸
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// ---------- Tower ----------
-function TowerView({ s, dispatch }: { s: State; dispatch: React.Dispatch<Action> }) {
+// ---------- Home / Building ----------
+function HomeView({
+  s, exp, dispatch, onAdvance, occupied, floater,
+}: {
+  s: State; exp: ReturnType<typeof expenses>; dispatch: React.Dispatch<Action>;
+  onAdvance: () => void; occupied: number; floater: { id: number; text: string; tone: string } | null;
+}) {
   const floors = Array.from(new Set(s.tenants.map((t) => t.floor))).sort((a, b) => b - a);
   return (
     <div className="space-y-3">
-      {floors.map((floor) => (
-        <div key={floor} className="glass rounded-xl p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="font-display font-semibold">Floor {floor}</h3>
-            <span className="text-xs text-muted-foreground tabular">Base rent {fmt(700 + floor * 110)}</span>
+      {/* Sky building */}
+      <div className="sky-bg rounded-xl p-2 relative overflow-hidden">
+        {floater && (
+          <div key={floater.id} className={`floater ${floater.tone === "good" ? "text-accent" : "text-destructive"}`}>
+            {floater.text}
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            {s.tenants.filter((t) => t.floor === floor).map((t) => (
-              <FlatCard key={t.id} t={t} dispatch={dispatch} />
-            ))}
-          </div>
+        )}
+        <div className="building-roof" />
+        <div className="space-y-1">
+          {floors.map((floor) => (
+            <div key={floor} className="floor-row">
+              {s.tenants.filter((t) => t.floor === floor).map((t) => (
+                <UnitCell key={t.id} t={t} dispatch={dispatch} />
+              ))}
+            </div>
+          ))}
         </div>
-      ))}
+        <div className="building-ground" />
+        <div className="building-street" />
+      </div>
+
+      {/* Quick stats strip */}
+      <div className="grid grid-cols-3 gap-2 text-center text-[10px]">
+        <Mini label="Cash" value={fmt(s.cash)} accent="cash-text" />
+        <Mini label="Occupied" value={`${occupied}/${s.tenants.length}`} />
+        <Mini label="Bills" value={fmt(exp.total)} />
+      </div>
+
+      <button
+        onClick={onAdvance}
+        disabled={s.gameOver || s.victory || !!s.dialog}
+        className="pulse-glow w-full rounded-xl bg-primary px-5 py-3 text-sm font-bold text-primary-foreground shadow-lg disabled:opacity-40"
+      >
+        ▶ Do Monthly Work (puzzle)
+      </button>
+
+      <div className="rounded-xl border border-border bg-card/50 p-3">
+        <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1">Tip · 🦊 Yuki</div>
+        <p className="text-xs leading-relaxed">
+          {s.cash < 1500 ? "Cash is low. Maybe a small loan — but 4%/mo bites."
+            : s.loan > 5000 ? "That loan is heavy. Repay before interest snowballs."
+            : !s.insurance ? "Buy insurance. One burst pipe could ruin us."
+            : "We're stable. Park surplus in an FD — locked, safe, +6%."}
+        </p>
+      </div>
     </div>
   );
 }
 
-function FlatCard({ t, dispatch }: { t: Tenant; dispatch: React.Dispatch<Action> }) {
-  const statusColor: Record<FlatStatus, string> = {
-    paid: "bg-accent/15 text-accent border-accent/30",
-    due: "bg-warning/15 text-warning border-warning/30",
-    late: "bg-destructive/15 text-destructive border-destructive/30",
-    vacant: "bg-muted text-muted-foreground border-border",
-    evicting: "bg-destructive/20 text-destructive border-destructive/40",
-  };
+function Mini({ label, value, accent }: { label: string; value: string; accent?: string }) {
   return (
-    <div className="rounded-lg border border-border bg-card/50 p-4 transition hover:border-primary/40">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-primary/20 to-accent/20 text-2xl border border-border">
-            {t.status === "vacant" ? "🚪" : t.avatar}
-          </div>
-          <div className="min-w-0">
-            <div className="font-semibold truncate">{t.status === "vacant" ? "Vacant Unit" : t.name}</div>
-            <div className="text-xs text-muted-foreground truncate">
-              {t.status === "vacant" ? `Apt ${t.floor}${t.unit}` : `${t.archetype} · Apt ${t.floor}${t.unit}`}
-            </div>
-            <div className="text-[11px] text-muted-foreground tabular">{fmt(t.rent)}/mo</div>
-          </div>
-        </div>
-        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider whitespace-nowrap ${statusColor[t.status]}`}>
-          {t.status === "late" ? `${t.monthsLate}mo late` : t.status}
-        </span>
-      </div>
-
-      {t.status !== "vacant" && (
-        <div className="mt-3">
-          <div className="flex justify-between text-[10px] text-muted-foreground mb-1">
-            <span>Happiness</span><span>{Math.round(t.happiness)}</span>
-          </div>
-          <Bar value={t.happiness} color={t.happiness > 60 ? "bg-accent" : t.happiness > 30 ? "bg-warning" : "bg-destructive"} />
-        </div>
-      )}
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        {(t.status === "due" || t.status === "late") && (
-          <button onClick={() => dispatch({ type: "REMIND", id: t.id })}
-            className="rounded-md bg-secondary px-3 py-1.5 text-xs font-medium hover:bg-secondary/70">
-            📞 Remind
-          </button>
-        )}
-        {t.status === "late" && t.monthsLate >= 2 && (
-          <button onClick={() => dispatch({ type: "EVICT", id: t.id })}
-            className="rounded-md bg-destructive/20 px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/30">
-            ⚖️ Evict ($1,200)
-          </button>
-        )}
-        {t.status === "vacant" && (
-          <button onClick={() => dispatch({ type: "REPAIR", id: t.id })}
-            className="rounded-md bg-accent px-3 py-1.5 text-xs font-bold text-accent-foreground hover:opacity-90">
-            🔑 List & Sign
-          </button>
-        )}
-      </div>
+    <div className="rounded-lg border border-border bg-card/40 p-2">
+      <div className="text-muted-foreground">{label}</div>
+      <div className={`tabular text-xs font-bold ${accent ?? ""}`}>{value}</div>
     </div>
+  );
+}
+
+function UnitCell({ t, dispatch }: { t: Tenant; dispatch: React.Dispatch<Action> }) {
+  const cls =
+    t.status === "vacant" ? "unit-vacant"
+    : t.status === "late" ? "unit-late"
+    : t.status === "due" ? "unit-due"
+    : "unit-paid";
+  return (
+    <button
+      onClick={() => {
+        if (t.status === "vacant") {
+          dispatch({ type: "DIALOG", dialog: { speaker: "Vacant", avatar: "🚪", text: `Apt ${t.floor}${t.unit} is empty. Sign a new tenant?`, tone: "info" } });
+          // Stash sign action via dialog cta — handled in DialogBox using s.dialog match (simpler: open Sign immediately)
+          setTimeout(() => dispatch({ type: "SIGN", id: t.id }), 600);
+        } else {
+          // Open chat: collect / remind / evict
+          dispatch({ type: "DIALOG", dialog: {
+            speaker: t.name, avatar: t.avatar,
+            text: t.status === "paid"
+              ? `${t.archetype}. Apt ${t.floor}${t.unit}. Rent already paid this month — happiness ${Math.round(t.happiness)}.`
+              : t.status === "due"
+              ? `${t.archetype}. Apt ${t.floor}${t.unit}. Rent ${fmt(t.rent)} due. Tap COLLECT.`
+              : `${t.archetype}. Apt ${t.floor}${t.unit}. ${t.monthsLate} months LATE. Remind or evict.`,
+            tone: t.status === "paid" ? "good" : t.status === "due" ? "info" : "bad",
+          }});
+          // attach action menu via global state — uses s.dialog meta is not extended; UnitCell relies on DialogBox buttons reading tenant id below
+          (window as any).__activeTenantId = t.id;
+        }
+      }}
+      className={`unit-cell ${cls}`}
+      title={`${t.name} · ${t.status}`}
+    >
+      <span className="unit-emoji">{t.status === "vacant" ? "🚪" : t.avatar}</span>
+      <span className="unit-window" />
+    </button>
   );
 }
 
 // ---------- Bank ----------
 function BankView({ s, dispatch }: { s: State; dispatch: React.Dispatch<Action> }) {
-  const [dep, setDep] = useState(1000);
-  const [wd, setWd] = useState(500);
-  const [borrow, setBorrow] = useState(2000);
+  const [dep, setDep] = useState(500);
+  const [wd, setWd] = useState(300);
+  const [borrow, setBorrow] = useState(1500);
   const [repay, setRepay] = useState(500);
+  const [fdAmt, setFdAmt] = useState(800);
+  const [bondAmt, setBondAmt] = useState(800);
   return (
-    <div className="grid gap-4 md:grid-cols-2">
-      <Panel title="🏦 Savings" sub="Earns 0.3% / month">
-        <div className="text-3xl font-bold cash-text tabular">{fmt(s.bank)}</div>
-        <NumberRow value={dep} setValue={setDep} max={s.cash} label="Deposit" />
-        <button onClick={() => dispatch({ type: "DEPOSIT", amount: dep })} className="w-full rounded-md bg-accent px-3 py-2 text-sm font-bold text-accent-foreground">Deposit</button>
-        <NumberRow value={wd} setValue={setWd} max={s.bank} label="Withdraw" />
-        <button onClick={() => dispatch({ type: "WITHDRAW", amount: wd })} className="w-full rounded-md bg-secondary px-3 py-2 text-sm font-medium">Withdraw</button>
-      </Panel>
+    <div className="space-y-3">
+      <div className="grid grid-cols-3 gap-2 text-center text-[10px]">
+        <Mini label="Cash" value={fmt(s.cash)} accent="cash-text" />
+        <Mini label="Savings" value={fmt(s.bank)} />
+        <Mini label="Loan" value={fmt(s.loan)} accent={s.loan > 0 ? "text-destructive" : ""} />
+      </div>
 
-      <Panel title="💳 Loans" sub="4% / month interest — handle with care">
-        <div className="text-3xl font-bold tabular text-destructive">{fmt(s.loan)}</div>
-        <NumberRow value={borrow} setValue={setBorrow} max={20000} label="Borrow" />
-        <button onClick={() => dispatch({ type: "BORROW", amount: borrow })} className="w-full rounded-md bg-destructive/80 px-3 py-2 text-sm font-bold text-destructive-foreground">Take Loan</button>
-        <NumberRow value={repay} setValue={setRepay} max={Math.min(s.cash, s.loan)} label="Repay" />
-        <button onClick={() => dispatch({ type: "REPAY", amount: repay })} className="w-full rounded-md bg-secondary px-3 py-2 text-sm font-medium">Repay</button>
-      </Panel>
+      <div className="grid grid-cols-2 gap-2">
+        <BankCard title="Deposit" sub="Save cash">
+          <NumRow value={dep} setValue={setDep} max={s.cash} />
+          <button onClick={() => dispatch({ type: "DEPOSIT", amount: dep })} className="bk-btn bg-accent text-accent-foreground">Deposit</button>
+        </BankCard>
+        <BankCard title="Withdraw" sub="From savings">
+          <NumRow value={wd} setValue={setWd} max={s.bank} />
+          <button onClick={() => dispatch({ type: "WITHDRAW", amount: wd })} className="bk-btn bg-secondary">Withdraw</button>
+        </BankCard>
 
-      <Panel title="🛡️ Insurance" sub="One-time $2,200 — covers emergencies forever">
-        <button
-          onClick={() => dispatch({ type: "INSURE" })}
-          disabled={s.insurance || s.cash < 2200}
-          className="w-full rounded-md bg-primary px-3 py-3 text-sm font-bold text-primary-foreground disabled:opacity-40"
-        >
-          {s.insurance ? "✅ Already Insured" : "Buy Insurance — $2,200"}
-        </button>
-        <p className="text-xs text-muted-foreground">Burst pipes, broken elevators, fires. Without coverage, one bad month sinks you.</p>
-      </Panel>
+        <BankCard title="Fixed Deposit" sub="6mo · +6%">
+          <NumRow value={fdAmt} setValue={setFdAmt} max={s.cash} />
+          <button onClick={() => dispatch({ type: "OPEN_FD", amount: fdAmt })} className="bk-btn bg-primary text-primary-foreground">Open FD</button>
+          <div className="text-[9px] text-muted-foreground">Active: {s.fds.length}</div>
+        </BankCard>
+        <BankCard title="Govt Bond" sub="3mo · 0.85x–1.45x risk">
+          <NumRow value={bondAmt} setValue={setBondAmt} max={s.cash} />
+          <button onClick={() => dispatch({ type: "BUY_BOND", amount: bondAmt })} className="bk-btn bg-primary text-primary-foreground">Buy Bond</button>
+          <div className="text-[9px] text-muted-foreground">Active: {s.bonds.length}</div>
+        </BankCard>
 
-      <Panel title="📊 Risk Profile" sub="Where you stand right now">
-        <ul className="space-y-2 text-sm">
-          <Row label="Liquid runway" v={`${Math.max(0, Math.floor(s.cash / Math.max(1, expenses(s).total)))} months`} />
-          <Row label="Debt-to-cash" v={s.cash > 0 ? `${(s.loan / s.cash).toFixed(2)}x` : "∞"} />
-          <Row label="Vacancy" v={`${s.tenants.filter(t=>t.status==="vacant").length} units`} />
-          <Row label="Months to victory" v={`${Math.max(0, 25 - s.month)}`} />
+        <BankCard title="Insurance" sub="$2,200 once">
+          <button onClick={() => dispatch({ type: "INSURE" })} disabled={s.insurance || s.cash < 2200} className="bk-btn bg-primary text-primary-foreground disabled:opacity-40">
+            {s.insurance ? "✅ Insured" : "Buy"}
+          </button>
+          <div className="text-[9px] text-muted-foreground">Covers pipes, elevator</div>
+        </BankCard>
+        <BankCard title="Loan" sub="4%/mo — risky">
+          <NumRow value={borrow} setValue={setBorrow} max={20000} />
+          <button onClick={() => dispatch({ type: "BORROW", amount: borrow })} className="bk-btn bg-destructive/80 text-destructive-foreground">Borrow</button>
+          <NumRow value={repay} setValue={setRepay} max={Math.min(s.cash, s.loan)} />
+          <button onClick={() => dispatch({ type: "REPAY", amount: repay })} className="bk-btn bg-secondary">Repay</button>
+        </BankCard>
+      </div>
+
+      <div className="rounded-xl border border-border bg-card/50 p-3">
+        <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-2">Activity</div>
+        <ul className="space-y-1 text-[11px] max-h-40 overflow-y-auto pr-1">
+          {s.log.slice(0, 20).map((e) => (
+            <li key={e.id} className="flex gap-2">
+              <span className="w-8 shrink-0 tabular text-muted-foreground">M{e.month}</span>
+              <span className={e.tone === "good" ? "text-accent" : e.tone === "bad" ? "text-destructive" : e.tone === "gold" ? "gold-text" : ""}>{e.text}</span>
+            </li>
+          ))}
         </ul>
-      </Panel>
+      </div>
     </div>
   );
 }
 
-function NumberRow({ value, setValue, max, label }: { value: number; setValue: (n: number) => void; max: number; label: string }) {
+function BankCard({ title, sub, children }: { title: string; sub?: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-2">
-      <label className="w-20 text-xs text-muted-foreground">{label}</label>
-      <input
-        type="number"
-        value={value}
-        onChange={(e) => setValue(Math.max(0, Math.min(max, +e.target.value || 0)))}
-        className="w-full rounded-md border border-border bg-input px-3 py-2 text-sm tabular outline-none focus:border-primary"
-      />
-    </div>
-  );
-}
-
-function Panel({ title, sub, children }: { title: string; sub?: string; children: React.ReactNode }) {
-  return (
-    <div className="glass rounded-xl p-5 space-y-3">
+    <div className="rounded-xl border border-border bg-card/60 p-2.5 space-y-1.5">
       <div>
-        <h3 className="font-display font-semibold">{title}</h3>
-        {sub && <p className="text-xs text-muted-foreground">{sub}</p>}
+        <div className="text-xs font-bold">{title}</div>
+        {sub && <div className="text-[9px] text-muted-foreground">{sub}</div>}
       </div>
       {children}
     </div>
   );
 }
 
-// ---------- Shop ----------
-function ShopView({ s, dispatch }: { s: State; dispatch: React.Dispatch<Action> }) {
+function NumRow({ value, setValue, max }: { value: number; setValue: (n: number) => void; max: number }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
-      {s.upgrades.map((u) => (
-        <div key={u.id} className={`glass rounded-xl p-5 ${u.owned ? "opacity-60" : ""}`}>
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h3 className="font-display font-semibold">{u.name}</h3>
-              <p className="mt-1 text-sm text-muted-foreground">{u.desc}</p>
-            </div>
-            <span className="rounded-md bg-primary/20 px-2 py-1 text-xs font-bold text-primary tabular">{fmt(u.cost)}</span>
+    <input type="number" value={value}
+      onChange={(e) => setValue(Math.max(0, Math.min(max, +e.target.value || 0)))}
+      className="w-full rounded-md border border-border bg-input px-2 py-1 text-[11px] tabular outline-none focus:border-primary" />
+  );
+}
+
+// ---------- Shop ----------
+function ShopView({ s, dispatch, onAdvance }: { s: State; dispatch: React.Dispatch<Action>; onAdvance: () => void }) {
+  return (
+    <div className="space-y-3">
+      <div className="rounded-xl border border-primary/30 bg-card/60 p-3">
+        <div className="text-xs font-bold gold-text">🧩 Monthly Work Puzzle</div>
+        <p className="text-[11px] text-muted-foreground mt-1">Solve the maintenance puzzle to unlock the month with a bonus. Wrong answer = penalty.</p>
+        <button onClick={onAdvance} disabled={s.gameOver || s.victory} className="mt-2 w-full rounded-md bg-primary px-3 py-2 text-xs font-bold text-primary-foreground disabled:opacity-40">
+          Open Puzzle & Advance
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        {s.upgrades.map((u) => (
+          <div key={u.id} className={`rounded-xl border border-border bg-card/60 p-2.5 ${u.owned ? "opacity-60" : ""}`}>
+            <div className="text-xs font-bold">{u.name}</div>
+            <p className="text-[10px] text-muted-foreground mt-0.5 leading-snug">{u.desc}</p>
+            <div className="mt-1 text-[10px] tabular text-primary">{fmt(u.cost)}</div>
+            <button onClick={() => dispatch({ type: "BUY", upgradeId: u.id })} disabled={u.owned || s.cash < u.cost}
+              className="mt-1.5 w-full rounded-md bg-primary px-2 py-1 text-[11px] font-bold text-primary-foreground disabled:opacity-40">
+              {u.owned ? "Owned ✓" : s.cash < u.cost ? "Need cash" : "Build"}
+            </button>
           </div>
-          <button
-            onClick={() => dispatch({ type: "BUY", upgradeId: u.id })}
-            disabled={u.owned || s.cash < u.cost}
-            className="mt-4 w-full rounded-md bg-primary px-3 py-2 text-sm font-bold text-primary-foreground disabled:opacity-40"
-          >
-            {u.owned ? "Owned ✓" : s.cash < u.cost ? "Not enough cash" : "Build"}
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------- Dialog (chat with tenant) ----------
+function DialogBox({ d, onNext, dispatch, s }: { d: NonNullable<Dialog>; onNext: () => void; dispatch: React.Dispatch<Action>; s: State }) {
+  const tenantId: number | undefined = typeof window !== "undefined" ? (window as any).__activeTenantId : undefined;
+  const t = tenantId ? s.tenants.find((x) => x.id === tenantId) : undefined;
+  return (
+    <div className="phone-overlay">
+      <div className="dialog-card">
+        <div className="flex items-start gap-3">
+          <div className="dialog-avatar">{d.avatar}</div>
+          <div className="flex-1 min-w-0">
+            <div className="text-[10px] font-bold uppercase tracking-widest gold-text">{d.speaker}</div>
+            <p className="mt-1 text-xs leading-relaxed">{d.text}</p>
+          </div>
+        </div>
+        {t && t.status !== "vacant" && (t.status === "due" || t.status === "late" || t.status === "paid") && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {(t.status === "due" || t.status === "late") && (
+              <button onClick={() => dispatch({ type: "COLLECT", id: t.id })}
+                className="rounded-md bg-accent px-3 py-1.5 text-[11px] font-bold text-accent-foreground">💴 Collect</button>
+            )}
+            {(t.status === "due" || t.status === "late") && (
+              <button onClick={() => dispatch({ type: "REMIND", id: t.id })}
+                className="rounded-md bg-secondary px-3 py-1.5 text-[11px] font-medium">📞 Remind</button>
+            )}
+            {t.status === "late" && t.monthsLate >= 2 && (
+              <button onClick={() => dispatch({ type: "EVICT", id: t.id })}
+                className="rounded-md bg-destructive/20 px-3 py-1.5 text-[11px] font-medium text-destructive">⚖️ Evict</button>
+            )}
+          </div>
+        )}
+        <div className="mt-3 flex justify-end">
+          <button onClick={onNext} className="rounded-md bg-primary px-3 py-1 text-[11px] font-bold text-primary-foreground">Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Settings ----------
+function SettingsPanel({ settings, setSettings, onClose, onReset }: { settings: Settings; setSettings: (s: Settings) => void; onClose: () => void; onReset: () => void }) {
+  const [user, setUser] = useState(settings.user ?? "");
+  return (
+    <div className="phone-overlay" onClick={onClose}>
+      <div className="dialog-card" onClick={(e) => e.stopPropagation()}>
+        <div className="text-xs font-bold gold-text uppercase tracking-widest">Settings</div>
+        <div className="mt-3 space-y-2 text-xs">
+          <Row2 label="🔊 Sound">
+            <Toggle on={settings.sound} onChange={(v) => setSettings({ ...settings, sound: v })} />
+          </Row2>
+          <Row2 label="🎨 Graphics">
+            <button onClick={() => setSettings({ ...settings, gfx: settings.gfx === "high" ? "low" : "high" })}
+              className="rounded-md bg-secondary px-2 py-1 text-[11px]">{settings.gfx}</button>
+          </Row2>
+          <Row2 label="👤 Login">
+            <div className="flex gap-1">
+              <input value={user} onChange={(e) => setUser(e.target.value)} placeholder="name"
+                className="w-20 rounded-md border border-border bg-input px-2 py-1 text-[11px]" />
+              <button onClick={() => setSettings({ ...settings, user })} className="rounded-md bg-primary px-2 py-1 text-[11px] font-bold text-primary-foreground">Save</button>
+            </div>
+          </Row2>
+          <div className="pt-2 border-t border-border" />
+          <button onClick={onReset} className="w-full rounded-md bg-destructive/20 px-3 py-1.5 text-[11px] font-medium text-destructive">Restart Game</button>
+        </div>
+        <div className="mt-3 flex justify-end">
+          <button onClick={onClose} className="rounded-md bg-primary px-3 py-1 text-[11px] font-bold text-primary-foreground">Done</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Row2({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div className="flex items-center justify-between"><span>{label}</span>{children}</div>;
+}
+function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button onClick={() => onChange(!on)} className={`h-5 w-10 rounded-full p-0.5 transition ${on ? "bg-accent" : "bg-secondary"}`}>
+      <div className={`h-4 w-4 rounded-full bg-background transition-transform ${on ? "translate-x-5" : ""}`} />
+    </button>
+  );
+}
+
+// ---------- Info ----------
+function InfoPanel({ s, exp, onClose }: { s: State; exp: ReturnType<typeof expenses>; onClose: () => void }) {
+  return (
+    <div className="phone-overlay" onClick={onClose}>
+      <div className="dialog-card" onClick={(e) => e.stopPropagation()}>
+        <div className="text-xs font-bold gold-text uppercase tracking-widest">Building Info</div>
+        <ul className="mt-2 space-y-1 text-[11px]">
+          <li className="flex justify-between"><span>Reputation</span><span className="tabular">{Math.round(s.reputation)}/100</span></li>
+          <li className="flex justify-between"><span>Cleaning</span><span className="tabular">{fmt(exp.cleaning)}</span></li>
+          <li className="flex justify-between"><span>Water</span><span className="tabular">{fmt(exp.water)}</span></li>
+          <li className="flex justify-between"><span>Electricity</span><span className="tabular">{fmt(exp.electricity)}</span></li>
+          <li className="flex justify-between"><span>Maintenance</span><span className="tabular">{fmt(exp.maintenance)}</span></li>
+          <li className="flex justify-between font-bold"><span>Total bills</span><span className="tabular">{fmt(exp.total)}</span></li>
+          <li className="flex justify-between"><span>Insured</span><span>{s.insurance ? "✅" : "—"}</span></li>
+          <li className="flex justify-between"><span>FDs</span><span>{s.fds.length}</span></li>
+          <li className="flex justify-between"><span>Bonds</span><span>{s.bonds.length}</span></li>
+        </ul>
+        <div className="mt-3 flex justify-end">
+          <button onClick={onClose} className="rounded-md bg-primary px-3 py-1 text-[11px] font-bold text-primary-foreground">Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Quiz ----------
+function makePuzzle(month: number) {
+  const kind = month % 3;
+  if (kind === 0) {
+    const a = ri(12, 48), b = ri(12, 48);
+    return { q: `Maintenance crew needs ${a} + ${b} bolts. How many?`, ans: a + b };
+  }
+  if (kind === 1) {
+    const a = ri(8, 24), b = ri(2, 9);
+    return { q: `Water tank holds ${a} × ${b} L. Total?`, ans: a * b };
+  }
+  // sequence
+  const start = ri(2, 7), step = ri(2, 5);
+  const seq = [start, start + step, start + step * 2, start + step * 3];
+  return { q: `Next in sequence: ${seq.slice(0, 3).join(", ")}, ?`, ans: seq[3] };
+}
+
+function QuizModal({ month, onSubmit, onClose }: { month: number; onSubmit: (correct: boolean) => void; onClose: () => void }) {
+  const [puzzle] = useState(() => makePuzzle(month));
+  const [val, setVal] = useState("");
+  return (
+    <div className="phone-overlay">
+      <div className="dialog-card">
+        <div className="text-xs font-bold gold-text uppercase tracking-widest">🧩 Monthly Work Puzzle</div>
+        <p className="mt-2 text-xs">{puzzle.q}</p>
+        <input autoFocus type="number" value={val} onChange={(e) => setVal(e.target.value)}
+          className="mt-2 w-full rounded-md border border-border bg-input px-3 py-2 text-sm tabular outline-none focus:border-primary" />
+        <div className="mt-3 flex justify-between gap-2">
+          <button onClick={onClose} className="rounded-md bg-secondary px-3 py-1.5 text-[11px]">Cancel</button>
+          <button onClick={() => onSubmit(Number(val) === puzzle.ans)} className="rounded-md bg-primary px-4 py-1.5 text-[11px] font-bold text-primary-foreground">
+            Submit & Advance
           </button>
         </div>
-      ))}
+      </div>
     </div>
   );
 }
 
-// ---------- Log ----------
-function LogView({ s }: { s: State }) {
-  const tone = (t: LogEntry["tone"]) =>
-    t === "good" ? "text-accent" : t === "bad" ? "text-destructive" : t === "gold" ? "gold-text" : "text-muted-foreground";
-  return (
-    <div className="glass rounded-xl p-5">
-      <h3 className="font-display font-semibold mb-3">Activity Log</h3>
-      <ul className="space-y-2 text-sm">
-        {s.log.map((e) => (
-          <li key={e.id} className="flex gap-3">
-            <span className="w-12 shrink-0 tabular text-xs text-muted-foreground">M{e.month}</span>
-            <span className={tone(e.tone)}>{e.text}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-// ---------- End screen ----------
+// ---------- End ----------
 function EndScreen({ onReset, months, victory }: { onReset: () => void; months: number; victory: boolean }) {
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-background/80 backdrop-blur-sm p-4">
-      <div className="glass max-w-md rounded-2xl p-8 text-center border-2 border-primary/40">
-        <div className="text-6xl mb-3">{victory ? "🌸" : "💀"}</div>
-        <h2 className="text-3xl font-bold gold-text">{victory ? "True Ending" : "Bad Ending"}</h2>
-        <p className="mt-2 text-muted-foreground">
-          {victory
-            ? `You ran Sakura Heights for ${months - 1} months and saved your grandfather's tower.`
-            : `Sakura Heights fell after ${months} months. Yuki bows deeply: "I'm sorry, manager-san..."`}
+    <div className="phone-overlay">
+      <div className="dialog-card text-center">
+        <div className="text-5xl">{victory ? "🌸" : "💀"}</div>
+        <h2 className="mt-2 text-xl font-bold gold-text">{victory ? "True Ending" : "Bad Ending"}</h2>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {victory ? `You ran Sakura Heights for ${months - 1} months.` : `Fell after ${months} months.`}
         </p>
-        <p className="mt-4 text-sm text-muted-foreground">
-          {victory ? "Try again on a harder run, or expand to 5 floors next time." : "Lessons: keep cash buffer, insure early, don't over-borrow."}
-        </p>
-        <button onClick={onReset} className="mt-6 rounded-lg bg-primary px-6 py-3 font-bold text-primary-foreground">Play Again</button>
+        <button onClick={onReset} className="mt-4 rounded-lg bg-primary px-5 py-2 text-xs font-bold text-primary-foreground">Play Again</button>
       </div>
+    </div>
+  );
+}
+
+// ---------- Bottom nav button ----------
+function NavBtn({ active, onClick, icon, label, big }: { active: boolean; onClick: () => void; icon: string; label: string; big?: boolean }) {
+  return (
+    <button onClick={onClick} className={`nav-btn ${active ? "nav-active" : ""} ${big ? "nav-big" : ""}`}>
+      <span className="text-xl">{icon}</span>
+      <span className="text-[9px] font-bold uppercase tracking-wider">{label}</span>
+    </button>
+  );
+}
+
+// ---------- Sakura BG ----------
+function SakuraBG() {
+  const petals = Array.from({ length: 14 }, (_, i) => ({
+    left: (i * 7.3) % 100, delay: (i * 0.7) % 8, duration: 9 + (i % 5), size: 10 + (i % 4) * 4,
+  }));
+  return (
+    <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+      {petals.map((p, i) => (
+        <div key={i} className="absolute top-[-20px] animate-petal" style={{
+          left: `${p.left}%`, animationDelay: `${p.delay}s`, animationDuration: `${p.duration}s`, fontSize: `${p.size}px`,
+        }}>🌸</div>
+      ))}
     </div>
   );
 }
